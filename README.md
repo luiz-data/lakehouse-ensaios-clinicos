@@ -36,8 +36,8 @@ API  ->  Landing (volume)  ->  Bronze (Auto Loader)  ->  Silver (MERGE)  ->  Gol
 | Estrutura do catálogo | Schema `landing` próprio para o volume | [ADR-002](docs/adr/ADR-002-estrutura-do-catalogo.md) |
 | Grão | A definir | |
 | Chave | `nctId` (a confirmar na Silver) | |
-| Versão | `lastUpdatePostDate` (a detalhar) | |
-| Escopo | A definir | |
+| Versão | `lastUpdatePostDate` (coluna `data_atualizacao`, MERGE com `>`) | ADR-005 |
+| Escopo | Todos os estudos da condição, sem filtro: 3758 (2992 INTERVENTIONAL e 766 OBSERVATIONAL) | ADR-005 |
 
 ## Estrutura do repositório
 
@@ -51,8 +51,8 @@ databricks.yml     Job e deploy (a criar)
 ## Etapas
 
 - [x] 1. Fundação: catálogo, schemas, volume, ADRs
-- [ ] 2. Extração para a landing, conferida contra `totalCount`
-- [ ] 3. Bronze parametrizada
+- [x] 2. Extração para a landing, conferida contra `totalCount`
+- [x] 3. Bronze parametrizada
 - [ ] 4. Silver com contrato, `MERGE` e regras de qualidade
 - [ ] 5. Gold
 - [ ] 6. Job no bundle, deploy e execução completa

@@ -1,0 +1,44 @@
+# ADR-005 — Silver: contrato, grão, chave, versão e qualidade
+
+**Status:** aceito (Etapa 4) · **Data:** 07/12/2026
+
+## Contexto
+A Bronze guarda o JSON da API como veio, com uma linha por página e os estudos dentro de um array. A Silver precisa de uma tabela tipada, com grão definido e segura para reprocessar.
+
+## Decisões
+
+| Item | Decisão |
+|---|---|
+| Tabela | `ensaios_clinicos.silver.estudos`, criada com `CREATE TABLE IF NOT EXISTS` explícito e `COMMENT` em cada coluna (26 colunas) |
+| Grão | 1 linha por estudo (`nct_id`) |
+| Chave | `nct_id`. Limitação: se outras condições forem carregadas, um estudo que apareça em duas condições ficaria com uma só linha (a `condicao` da versão mais nova). Hoje há uma condição, então a chave basta |
+| Versão | `data_atualizacao` (DATE, vem de `lastUpdatePostDate`). O MERGE só atualiza quando `s.data_atualizacao > t.data_atualizacao` |
+| Desempate na deduplicação | versão mais nova; depois `_bronze_ingested_at` mais recente; depois `_source_file` |
+| Escopo | Sem filtro: entram todos os estudos da condição. Bronze: 3758 linhas (3758 estudos distintos) → Silver: 3758 estudos (2992 INTERVENTIONAL e 766 OBSERVATIONAL). `resultsSection`, `documentSection` e `annotationSection` ficam fora da Silver (volumosas, não respondem as perguntas) |
+| Datas parciais (`AAAA-MM`) | viram o dia 1 do mês e a coluna `*_parcial` fica `true`. Qualquer outra forma vira nulo |
+| Fase | `fases` (array) é mantida; `fase` é um valor único combinado (ex.: `PHASE2/PHASE3`), nulo se vazio. Assim as somas da Gold batem com a Silver |
+| Tabela com Change Data Feed | ligado, para auditar o que o MERGE alterou |
+
+## Regras de qualidade
+
+| Regra | O que verifica | Destino |
+|---|---|---|
+| R1 | `nct_id` nulo ou fora do padrão `NCT` + 8 dígitos | **Falha o Job** antes do MERGE |
+| R2 | `data_atualizacao` nula ou ilegível (sem versão não há MERGE seguro) | **Falha o Job** |
+| R5 | data de primeira publicação fora do ano da fatia ou nula | **Falha o Job** |
+| R3 | `participantes` negativo ou nulo | **Marca** em `dq_participantes_invalido`; a linha entra na Silver |
+| R4 | conclusão primária anterior ao início | **Marca** em `dq_datas_incoerentes`; a linha entra na Silver |
+
+Cada regra mostra a contagem de linhas violadoras no notebook. Nada é gravado se uma regra de falha disparar.
+
+**Por que falhar e não quarentenar R1, R2 e R5:** sem chave, sem versão ou fora da fatia, a linha não é confiável nem para ser comparada no MERGE. Falhar o Job deixa o problema visível. A quarentena em tabela separada seria o próximo passo se esses casos aparecessem com frequência.
+
+**Por que só marcar R3 e R4:** o dado existe e é útil, mas o valor é suspeito. A Gold decide se filtra.
+
+## Idempotência
+O MERGE roda duas vezes no mesmo notebook. A segunda execução deve alterar 0 linhas (prova da idempotência). Se a métrica `num_affected_rows` não vier, o notebook lê o `DESCRIBE HISTORY`.
+
+## Limitações conhecidas
+- A versão é só uma data. Se a API alterar um estudo duas vezes no mesmo dia, a segunda alteração não entra. Evolução possível: comparar também um hash das colunas.
+- A Silver lê a Bronze inteira a cada execução. Com poucos milhares de estudos isso é barato. Com volume maior, passar a ler só o que é novo (CDF da Bronze ou `_ingested_at` maior que o último processado).
+- O MERGE do Delta foi testado apenas no Databricks; localmente foi validada a sintaxe e a lógica de preparação.
