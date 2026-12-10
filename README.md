@@ -4,7 +4,7 @@ Pipeline de engenharia de dados de ponta a ponta no **Databricks Free Edition**:
 
 **Em números:** 3.759 estudos de diabetes tipo 2 (2020 a 2025) · 4 camadas · 14 tabelas (Bronze 1, Silver 3, Gold 10) · 6 tarefas no Job · 0 segredos no repositório.
 
-**Para rodar:** conta gratuita, 7 comandos, cerca de 5 minutos de execução. Veja [Como executar](#como-executar).
+**Para rodar:** conta gratuita, 3 partes (preparar, implantar, executar) e cerca de 5 minutos de execução. Veja [Como executar](#como-executar).
 
 ---
 
@@ -105,66 +105,210 @@ As regras R3, R4, F2 e F3 não encontraram casos na fatia real; foram exercitada
 
 ## Como executar
 
-Pré-requisitos: conta [Databricks Free Edition](https://www.databricks.com/learn/free-edition), Git e Terminal. Não precisa de chave de API.
+Pré-requisitos: conta [Databricks Free Edition](https://www.databricks.com/learn/free-edition), Git e o Terminal do computador. Não precisa de chave de API.
 
-**1. Instalar a CLI do Databricks** (Mac, com Homebrew):
+O processo tem **3 partes**. As partes 1 e 2 são feitas uma vez; a parte 3 é a que você repete sempre que quiser rodar o pipeline.
+
+| Parte | O que faz | Quando |
+| --- | --- | --- |
+| [1. Preparar o computador](#parte-1-preparar-o-computador) | Instala a CLI, baixa o projeto e entra na sua conta | Uma vez |
+| [2. Implantar no seu workspace](#parte-2-implantar-no-seu-workspace) | Valida o `databricks.yml` e cria o Job | Uma vez por workspace |
+| [3. Executar e conferir](#parte-3-executar-e-conferir) | Roda o Job e confere os resultados | Toda vez |
+
+Todos os comandos abaixo estão **um por bloco**, para você copiar e colar um de cada vez.
+
+### Parte 1. Preparar o computador
+
+**1.1. Registrar o repositório oficial da Databricks no Homebrew** (Mac ou Linux com Homebrew; para Windows ou Linux sem Homebrew, veja as alternativas depois do passo 1.4):
+
 ```bash
 brew tap databricks/tap
+```
+
+**1.2. Confiar nesse repositório.** Versões novas do Homebrew exigem esta confirmação:
+
+```bash
 brew trust databricks/tap
+```
+
+**1.3. Instalar a CLI:**
+
+```bash
 brew install databricks
+```
+
+**1.4. Conferir a instalação:**
+
+```bash
 databricks --version
 ```
-Esperado: uma versão, como `Databricks CLI v1.30.0`. Em outros sistemas, veja a [documentação oficial da CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install).
 
-**2. Clonar o repositório e entrar na pasta:**
+> **Esperado:** uma versão, como `Databricks CLI v1.30.0`.
+
+<details>
+<summary><b>Alternativas ao Homebrew: Windows e Linux</b> (substituem os passos 1.1 a 1.3; depois, volte ao 1.4 e siga em frente)</summary>
+
+**Windows, com WinGet** (costuma já vir no Windows 10 e 11 atualizados). Abra o **Prompt de Comando** ou o PowerShell:
+
+```bash
+winget search databricks
+```
+
+```bash
+winget install Databricks.DatabricksCLI
+```
+
+Feche e abra o Prompt de Comando de novo, para o Windows reconhecer o comando `databricks`.
+
+**Windows, com Chocolatey** (a documentação da Databricks marca esta opção como experimental):
+
+```bash
+choco install databricks-cli
+```
+
+**Windows, com WSL, ou Linux sem Homebrew.** Precisa de `curl` e `zip` instalados. No terminal do WSL ou do Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+```
+
+Esse script é o instalador oficial da Databricks. Se o terminal avisar que não pode gravar em `/usr/local/bin`, rode o mesmo comando com `sudo` na frente do `sh`, ou seja `... | sudo sh`.
+
+**Conferir em qualquer um deles:**
+
+```bash
+databricks --version
+```
+
+**Diferenças dos demais passos no Windows:**
+- **Git:** o passo 1.5 precisa do [Git para Windows](https://git-scm.com/download/win) instalado.
+- **Listar a pasta (1.7):** no Prompt de Comando, troque `ls` por `dir`. No PowerShell, `ls` funciona.
+- **Credencial:** o perfil do login (1.8) fica em `%USERPROFILE%\.databrickscfg`, no seu computador, fora do projeto.
+- Os comandos `databricks ...` das partes 2 e 3 são **iguais** nos três sistemas.
+
+</details>
+
+**1.5. Baixar o projeto:**
+
 ```bash
 git clone https://github.com/luiz-data/lakehouse-ensaios-clinicos.git
+```
+
+**1.6. Entrar na pasta do projeto.** Os comandos das partes 2 e 3 só funcionam **dentro desta pasta**, onde está o `databricks.yml`:
+
+```bash
 cd lakehouse-ensaios-clinicos
+```
+
+**1.7. Conferir que está no lugar certo:**
+
+```bash
 ls
 ```
-Esperado: `databricks.yml`, `docs`, `notebooks`, `tests` e `README.md`. Os comandos do bundle só funcionam **dentro desta pasta**, onde está o `databricks.yml`.
 
-**3. Entrar na sua conta.** Use o endereço do seu workspace (a URL do navegador quando você abre o Databricks):
+> **Esperado:** a lista traz `databricks.yml`, `docs`, `notebooks`, `tests` e `README.md`.
+
+**1.8. Entrar na sua conta.** Troque `SEU-WORKSPACE` pelo endereço que aparece no navegador quando você abre o Databricks:
+
 ```bash
 databricks auth login --host https://SEU-WORKSPACE.cloud.databricks.com --profile free
+```
+
+O navegador abre para você autorizar. A credencial fica guardada no seu computador (`~/.databrickscfg`), **nunca no repositório**.
+
+**1.9. Conferir o login:**
+
+```bash
 databricks auth profiles
 ```
-Esperado: o navegador abre para autorizar, e o perfil `free` aparece com `Valid: YES`. A credencial fica no seu computador (`~/.databrickscfg`), nunca no repositório.
 
-**4. Validar o bundle:**
+> **Esperado:** o perfil `free` aparece com `Valid: YES`.
+
+<details>
+<summary><b>Erros comuns da Parte 1</b></summary>
+
+| Sintoma | Causa provável | O que fazer |
+| --- | --- | --- |
+| `command not found: databricks` | CLI não instalada | Refazer 1.1 a 1.4 |
+| `Refusing to load formula ... untrusted tap` | Homebrew exige confiar no repositório | Rodar o comando 1.2 e repetir o 1.3 |
+| `destination path ... already exists` | A pasta do projeto já existe | Entrar nela com o 1.6 em vez de clonar de novo |
+| Perfil com `Valid: NO` | Login vencido | Repetir o 1.8 |
+
+</details>
+
+### Parte 2. Implantar no seu workspace
+
+Agora o projeto lê o `databricks.yml` e cria o Job no seu Databricks. Nada roda ainda.
+
+**2.1. Validar o bundle.** O comando lê o `databricks.yml` e aponta erros antes de criar qualquer coisa:
+
 ```bash
 databricks bundle validate -t dev -p free
 ```
-Esperado: `Validation OK!`.
 
-**5. Implantar (cria o Job no seu workspace):**
+> **Esperado:** `Validation OK!`, com o nome do bundle e o alvo `dev`.
+
+**2.2. Implantar.** Cria o Job `pipeline-ensaios-clinicos` no seu workspace:
+
 ```bash
 databricks bundle deploy -t dev -p free
 ```
-Esperado: `Resources: 1 created`. Em **Jobs & Pipelines** aparece `[dev seu-usuario] pipeline-ensaios-clinicos`, com 6 tarefas.
 
-**6. Executar o Job.** Pela tela (**Run now**) ou pela CLI:
+> **Esperado:** `Resources: 1 created`.
+
+**2.3. Conferir no Databricks.** Abra **Jobs & Pipelines** e procure `[dev seu-usuario] pipeline-ensaios-clinicos`.
+
+> **Esperado:** 6 tarefas (`setup`, `extracao_landing`, `bronze_estudos`, `silver_estudos`, `silver_paises_intervencoes`, `gold`) e 4 parâmetros.
+
+<details>
+<summary><b>Erros comuns da Parte 2</b></summary>
+
+| Sintoma | Causa provável | O que fazer |
+| --- | --- | --- |
+| `unable to locate bundle root` | Comando fora da pasta do projeto | Voltar à pasta com `cd` (passo 1.6) |
+| Erro de autenticação | Login vencido | Repetir o 1.8 |
+| Nenhum Job novo na tela | Deploy não terminou ou outro workspace | Rodar o 2.2 de novo e conferir o `--host` do 1.8 |
+
+</details>
+
+### Parte 3. Executar e conferir
+
+**3.1. Executar o Job.** Pelo Databricks, abra o Job e clique em **Run now**. Ou, pela CLI:
+
 ```bash
 databricks bundle run pipeline_ensaios_clinicos -t dev -p free
 ```
-Esperado: as 6 tarefas verdes em cerca de 5 minutos. Num workspace novo, a primeira execução faz a carga completa sozinha. Uma segunda execução em seguida mostra a idempotência: nada novo na API e `MERGE` alterando 0 linhas.
 
-**7. Conferir o resultado.** Em cada tarefa, abra a saída do notebook para ver o resumo e as conferências. No **Catalog Explorer**, abra `ensaios_clinicos` e consulte as tabelas, por exemplo no SQL Editor:
+> **Esperado:** as 6 tarefas verdes em cerca de 5 minutos. Num workspace novo, a primeira execução faz a carga completa sozinha.
+
+**3.2. Executar uma segunda vez** (opcional, mas é o que prova a idempotência). Repita o 3.1.
+
+> **Esperado:** nada novo na API e `MERGE` alterando 0 linhas.
+
+**3.3. Ler os resumos.** No Job, abra uma tarefa e depois a saída do notebook. Cada camada mostra o seu resumo e as conferências.
+
+> **Esperado:** `Confere: True` na Bronze e na Silver, e `Tabelas publicadas: 10 de 10` na Gold.
+
+**3.4. Consultar uma tabela Gold.** No **SQL Editor** do Databricks:
+
 ```sql
 SELECT * FROM ensaios_clinicos.gold.estudos_por_ano_tipo ORDER BY 1;
 ```
 
-**Parâmetros.** O Job aceita `condicao` (padrão `type 2 diabetes`), `ano_inicial` (`2020`), `ano_final` (`2025`) e `modo` (`incremental` ou `completa`). Mude-os em **Run now with different parameters** ou, no deploy, com `--var`. Mudar a condição cria outra pasta na landing e outra tabela Bronze.
+> **Esperado:** estudos por ano e tipo, com soma de 3.759 (na fatia deste projeto).
 
-**Se algo der errado**
+**Parâmetros do Job.** Padrão: `condicao = type 2 diabetes`, `ano_inicial = 2020`, `ano_final = 2025`, `modo = incremental` (ou `completa`). Para mudar, use **Run now with different parameters** ou, no deploy, `--var`. Mudar a condição cria outra pasta na landing e outra tabela Bronze.
+
+<details>
+<summary><b>Erros comuns da Parte 3</b></summary>
 
 | Sintoma | Causa provável | O que fazer |
 | --- | --- | --- |
-| `command not found: databricks` | CLI não instalada | Repetir o passo 1 |
-| `Refusing to load formula ... untrusted tap` | Homebrew novo exige confiar no tap | `brew trust databricks/tap` |
-| `unable to locate bundle root` | Comando fora da pasta do projeto | `cd` para a pasta que contém `databricks.yml` |
-| Perfil com `Valid: NO` | Login vencido | Repetir o `auth login` |
 | Tarefa vermelha | Regra de qualidade que falha de propósito, ou erro de rede | Ler a saída da tarefa; as tarefas seguintes não rodam |
+| Extração com `PULADO` | O ano já foi extraído hoje (UTC) | É esperado; as mudanças do resto do dia entram na próxima execução |
+| Extração com `SEM_ALTERACAO` | A API não tem estudos novos desde a última extração | É esperado; nada é gravado |
+
+</details>
 
 Para rodar os **testes locais** (sem conta nem internet), veja [`tests/LEIA-ME.md`](tests/LEIA-ME.md).
 
