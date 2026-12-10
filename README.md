@@ -37,26 +37,47 @@ Cada tabela Gold responde uma pergunta:
 ## Arquitetura
 
 ```mermaid
-flowchart LR
-    API["ClinicalTrials.gov<br/>API v2"] -->|"extração por ano<br/>conferida com totalCount"| LAND
+flowchart TB
+    API["<b>ClinicalTrials.gov</b><br/>API v2"]
+    JOB["<b>Job pipeline-ensaios-clinicos</b><br/>definido em databricks.yml"]
 
     subgraph UC["Catálogo ensaios_clinicos (Unity Catalog)"]
-        LAND["landing<br/>JSON bruto em volume<br/>pastas imutáveis"] -->|"Auto Loader"| BRZ["bronze<br/>estudos_type_2_diabetes"]
-        BRZ -->|"MERGE por nct_id<br/>regras R1 a R5"| SLV["silver.estudos"]
-        BRZ -->|"MERGE + trava de 5%<br/>regras F1 a F4"| SLVF["silver.estudos_paises<br/>silver.estudos_intervencoes"]
-        SLV --> GLD["gold<br/>10 tabelas"]
-        SLVF --> GLD
+        LAND["<b>Landing</b><br/>JSON bruto em volume<br/>pastas imutáveis"]
+        BRZ["<b>Bronze</b><br/>estudos_type_2_diabetes"]
+        SLV["<b>Silver</b><br/>estudos<br/>MERGE por nct_id<br/>regras R1 a R5"]
+        SLVF["<b>Silver filhas</b><br/>estudos_paises<br/>estudos_intervencoes<br/>MERGE com trava de 5%<br/>regras F1 a F4"]
+        GLD["<b>Gold</b><br/>10 tabelas<br/>soma conferida com a Silver"]
     end
 
-    JOB["Job pipeline-ensaios-clinicos<br/>definido em databricks.yml"] -. orquestra .-> UC
+    API -->|"extração por ano<br/>conferida com totalCount"| LAND
+    LAND -->|"Auto Loader"| BRZ
+    BRZ --> SLV
+    BRZ --> SLVF
+    SLV --> GLD
+    SLVF --> GLD
+    JOB -. "orquestra as 6 tarefas" .-> UC
+
+    classDef externo fill:#ffffff,stroke:#4a5568,color:#1a202c
+    classDef landing fill:#e6f0fa,stroke:#2b6cb0,color:#1a202c
+    classDef bronze fill:#f3dfcb,stroke:#9c5a1a,color:#1a202c
+    classDef silver fill:#e4e7eb,stroke:#5a6472,color:#1a202c
+    classDef gold fill:#fbefb8,stroke:#b7931a,color:#1a202c
+    class API,JOB externo
+    class LAND landing
+    class BRZ bronze
+    class SLV,SLVF silver
+    class GLD gold
 ```
 
 Ordem das tarefas do Job (dependência de dados, não só de tempo):
 
 ```mermaid
 flowchart LR
-    A[setup] --> B[extracao_landing] --> C[bronze_estudos] --> D[silver_estudos] --> E[silver_paises_intervencoes] --> F[gold]
-    D --> F
+    A["1. setup"] --> B["2. extracao_landing"] --> C["3. bronze_estudos"] --> D["4. silver_estudos"] --> E["5. silver_paises_intervencoes"] --> F["6. gold"]
+    D -. "gold também depende da 4" .-> F
+
+    classDef tarefa fill:#e6f0fa,stroke:#2b6cb0,color:#1a202c
+    class A,B,C,D,E,F tarefa
 ```
 
 | Camada | Onde | O que faz |
@@ -181,11 +202,67 @@ Esse script é o instalador oficial da Databricks. Se o terminal avisar que não
 databricks --version
 ```
 
-**Diferenças dos demais passos no Windows:**
-- **Git:** o passo 1.5 precisa do [Git para Windows](https://git-scm.com/download/win) instalado.
-- **Listar a pasta (1.7):** no Prompt de Comando, troque `ls` por `dir`. No PowerShell, `ls` funciona.
-- **Credencial:** o perfil do login (1.8) fica em `%USERPROFILE%\.databrickscfg`, no seu computador, fora do projeto.
-- Os comandos `databricks ...` das partes 2 e 3 são **iguais** nos três sistemas.
+**Passo a passo completo no Windows**
+
+Use o **PowerShell** (menu Iniciar, digite `PowerShell`). Os comandos `databricks ...` das partes 2 e 3 são **iguais** em Mac, Linux e Windows. Só a Parte 1 muda.
+
+**W1. Conferir se o Git está instalado:**
+
+```bash
+git --version
+```
+
+Se aparecer uma versão, vá para o W3. Se o comando não for reconhecido, siga o W2.
+
+**W2. Instalar o Git** (só se faltar). Depois, feche e abra o PowerShell:
+
+```bash
+winget install --id Git.Git -e --source winget
+```
+
+**W3. Instalar a CLI da Databricks.** Use uma das opções acima (WinGet, Chocolatey ou WSL). Com o WinGet:
+
+```bash
+winget install Databricks.DatabricksCLI
+```
+
+Feche e abra o PowerShell de novo e confira:
+
+```bash
+databricks --version
+```
+
+**W4. Baixar o projeto e entrar na pasta**, com os mesmos comandos dos passos 1.5 e 1.6:
+
+```bash
+git clone https://github.com/luiz-data/lakehouse-ensaios-clinicos.git
+```
+
+```bash
+cd lakehouse-ensaios-clinicos
+```
+
+**W5. Conferir a pasta.** No PowerShell, `ls` funciona; no Prompt de Comando, use `dir`:
+
+```bash
+ls
+```
+
+> **Esperado:** `databricks.yml`, `docs`, `notebooks`, `tests` e `README.md`.
+
+**W6. Entrar na sua conta**, com o comando do passo 1.8. O perfil fica em `%USERPROFILE%\.databrickscfg`, no seu computador, fora do projeto:
+
+```bash
+databricks auth login --host https://SEU-WORKSPACE.cloud.databricks.com --profile free
+```
+
+**W7. Conferir o login**, como no passo 1.9:
+
+```bash
+databricks auth profiles
+```
+
+Depois, siga para a **Parte 2** sem mudar nenhum comando.
 
 </details>
 
@@ -209,13 +286,18 @@ ls
 
 > **Esperado:** a lista traz `databricks.yml`, `docs`, `notebooks`, `tests` e `README.md`.
 
-**1.8. Entrar na sua conta.** Troque `SEU-WORKSPACE` pelo endereço que aparece no navegador quando você abre o Databricks:
+**1.8. Entrar na sua conta.** Este comando liga a CLI ao **seu** workspace. O endereço dele vai no parâmetro `--host`:
 
 ```bash
 databricks auth login --host https://SEU-WORKSPACE.cloud.databricks.com --profile free
 ```
 
-O navegador abre para você autorizar. A credencial fica guardada no seu computador (`~/.databrickscfg`), **nunca no repositório**.
+*Como descobrir o endereço do seu workspace:*
+1. Abra o Databricks no navegador e entre na sua conta.
+2. Olhe a **barra de endereço**. Ela mostra algo como `https://dbc-xxxxxxxx-xxxx.cloud.databricks.com/...`.
+3. Copie **só até `.cloud.databricks.com`** e descarte o que vem depois (como `/?o=...` ou `/compute`). Esse trecho vai no lugar de `https://SEU-WORKSPACE.cloud.databricks.com`.
+
+*O que o comando faz:* o navegador abre para você autorizar o acesso. A CLI então grava o endereço e a autorização em um **perfil** chamado `free`, no arquivo `~/.databrickscfg` do seu computador (no Windows, `%USERPROFILE%\.databrickscfg`). Os comandos das partes 2 e 3 usam esse perfil com `-p free`. O endereço do workspace e a autorização **nunca entram no repositório**: o `databricks.yml` não tem host nem credencial.
 
 **1.9. Conferir o login:**
 
