@@ -126,7 +126,7 @@ Todos os comandos abaixo estão **um por bloco**, para você copiar e colar um d
 brew tap databricks/tap
 ```
 
-**1.2. Confiar nesse repositório.** Versões novas do Homebrew exigem esta confirmação:
+**1.2. Confiar nesse repositório.** Versões novas do Homebrew (a partir da 6.0.0) exigem esta confirmação. Se o terminal responder que o comando `trust` não existe, seu Homebrew é mais antigo: **pule este passo** e siga para o 1.3.
 
 ```bash
 brew trust databricks/tap
@@ -281,6 +281,8 @@ databricks bundle run pipeline_ensaios_clinicos -t dev -p free
 ```
 
 > **Esperado:** as 6 tarefas verdes em cerca de 5 minutos. Num workspace novo, a primeira execução faz a carga completa sozinha.
+>
+> Pela CLI, o Terminal mostra o link do run e termina com `TERMINATED SUCCESS`. As seções `Output:` de cada tarefa aparecem **vazias**, e isso é normal: a CLI só informa o estado. Os resumos e as conferências ficam na saída de cada tarefa no Databricks (passo 3.3).
 
 **3.2. Executar uma segunda vez** (opcional, mas é o que prova a idempotência). Repita o 3.1.
 
@@ -296,7 +298,7 @@ databricks bundle run pipeline_ensaios_clinicos -t dev -p free
 SELECT * FROM ensaios_clinicos.gold.estudos_por_ano_tipo ORDER BY 1;
 ```
 
-> **Esperado:** estudos por ano e tipo, com soma de 3.759 (na fatia deste projeto).
+> **Esperado:** estudos por ano e tipo, somando em torno de 3,7 mil estudos. O número exato pode variar um pouco, porque a API é atualizada (na execução do autor, a soma foi 3.759).
 
 **Parâmetros do Job.** Padrão: `condicao = type 2 diabetes`, `ano_inicial = 2020`, `ano_final = 2025`, `modo = incremental` (ou `completa`). Para mudar, use **Run now with different parameters** ou, no deploy, `--var`. Mudar a condição cria outra pasta na landing e outra tabela Bronze, mas a `silver.estudos` tem só o `nct_id` como chave: **hoje o projeto carrega uma condição**, e carregar uma segunda exigiria mudar a chave (veja [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md)).
 
@@ -325,7 +327,7 @@ Para rodar os **testes locais** (sem conta nem internet), veja [`tests/LEIA-ME.m
 | Idempotência | Carga incremental: `MERGE` 1 atualizou 17 e inseriu 1; `MERGE` 2 alterou 0. No Job, segunda execução com `MERGE` em 0 |
 | Silver filhas | 4.761 países e 6.467 intervenções; 3.503 estudos com país e 256 sem; 3.501 com intervenção e 258 sem |
 | Gold | 10 de 10 tabelas; soma de `qtd_estudos` igual ao total da Silver (3.759) nas 8 primeiras, e conferência própria nas Q9 e Q10 |
-| Job | Duas execuções verdes, 6 de 6 tarefas, serverless (5m 2s e 4m 1s) |
+| Job | Três execuções verdes, 6 de 6 tarefas em cada, serverless (5m 2s, 4m 1s e 5m 3s). As duas primeiras foram iniciadas pela tela (**Run now**) e a terceira pela CLI, com `databricks bundle run`, que terminou em `TERMINATED SUCCESS` |
 
 ## Limitações e roteiro para produção
 
