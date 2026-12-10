@@ -42,5 +42,5 @@ A landing guarda o que a API entregou, antes de qualquer tabela. Era preciso dec
 ## Quando revisar
 
 - Se a landing crescer a ponto de pesar na cota, definir uma política de retenção das extrações antigas.
-- Se a API passar a oferecer filtro por data de atualização, avaliar carga incremental só do que mudou.
+- A carga incremental pelo filtro `LastUpdatePostDate` foi adotada no ADR-009 (a API aceita o filtro: validado com a API real em 09/12/2026).
 - Na Etapa 6, avaliar se o Job deve repetir a tarefa por ano (tarefa *For each*, a conferir na documentação e no Free Edition) em vez de usar o laço do notebook.
