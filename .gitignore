@@ -1,0 +1,16 @@
+# CLI do Databricks (dados locais do bundle)
+.databricks/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Sistema e editores
+.DS_Store
+.idea/
+.vscode/
+
+# Segredos: nunca versionar
+.env
+*.pem

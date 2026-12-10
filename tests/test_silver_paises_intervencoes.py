@@ -219,10 +219,104 @@ def t_merge_sql():
     assert "ON t.nct_id = s.nct_id AND t.pais = s.pais" in sql
     assert "WHEN MATCHED AND s.data_atualizacao > t.data_atualizacao THEN UPDATE SET *" in sql
     assert "WHEN NOT MATCHED THEN INSERT *" in sql
+    assert "WHEN NOT MATCHED BY SOURCE AND t.condicao = 'type 2 diabetes' THEN DELETE" in sql
     spark._jsparkSession.sessionState().sqlParser().parsePlan(sql)
     sql2 = ns["merge_sql"]("t", "o", ["nct_id", "intervencao_nome", "intervencao_tipo"])
     assert "t.intervencao_nome = s.intervencao_nome AND t.intervencao_tipo = s.intervencao_tipo" in sql2
     spark._jsparkSession.sessionState().sqlParser().parsePlan(sql2)
+
+
+def t_merge_escapa_aspas_da_condicao():
+    ns, _ = montar(dados_normais(), ["NCT00000001"])
+    ns["CONDICAO"] = "crohn's disease"
+    sql = ns["merge_sql"]("t", "o", ["nct_id"])
+    assert "t.condicao = 'crohn''s disease'" in sql, sql
+
+
+def _destino(n_ok=20, n_outra=5):
+    linhas = [(f"NCT{i:08d}", "type 2 diabetes", "BR") for i in range(n_ok)]
+    linhas += [(f"NCT9{i:07d}", "asthma", "BR") for i in range(n_outra)]
+    spark.createDataFrame(linhas, "nct_id string, condicao string, pais string").createOrReplaceTempView("destino_vw")
+
+
+def _origem(faltam=0, n_ok=20):
+    linhas = [(f"NCT{i:08d}", "BR") for i in range(faltam, n_ok)]
+    return spark.createDataFrame(linhas, ["nct_id", "pais"])
+
+
+def _ns_trava():
+    ns, fake = montar(dados_normais(), ["NCT00000001"])
+    fake.mapa["ensaios_clinicos.silver.estudos_paises"] = "destino_vw"
+    fake.colunas.pop("ensaios_clinicos.silver.estudos_paises", None)
+    return ns
+
+
+def t_trava_conta_so_a_condicao_e_respeita_limite():
+    ns = _ns_trava()
+    _destino()
+    assert ns["travar_exclusao"]("ensaios_clinicos.silver.estudos_paises", _origem(0), ["nct_id", "pais"]) == 0, \
+        "linhas de outra condição não podem contar"
+    # 1 de 20 = 5%: exatamente o limite, passa
+    assert ns["travar_exclusao"]("ensaios_clinicos.silver.estudos_paises", _origem(1), ["nct_id", "pais"]) == 1
+    # 2 de 20 = 10%: acima do limite, falha antes de gravar
+    try:
+        ns["travar_exclusao"]("ensaios_clinicos.silver.estudos_paises", _origem(2), ["nct_id", "pais"])
+    except ValueError as e:
+        assert "Nada foi gravado" in str(e) and "2 de 20" in str(e), str(e)
+        return
+    raise AssertionError("não falhou")
+
+
+def t_trava_origem_vazia_e_tabela_vazia():
+    ns = _ns_trava()
+    _destino()
+    vazia = _origem(0).filter("1 = 0")
+    try:
+        ns["travar_exclusao"]("ensaios_clinicos.silver.estudos_paises", vazia, ["nct_id", "pais"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("origem vazia apagaria tudo e não falhou")
+    _destino(n_ok=0, n_outra=0)  # tabela vazia (primeira carga)
+    assert ns["travar_exclusao"]("ensaios_clinicos.silver.estudos_paises", vazia, ["nct_id", "pais"]) == 0
+
+
+def t_carregar_confere_apagadas_e_idempotencia():
+    ns = _ns_trava()
+    _destino()
+    estudos = ns["estudos_da_bronze"](spark.table("bronze_vw"))
+    paises = ns["montar_paises"](ns["paises_brutos"](estudos))
+    tabela = "ensaios_clinicos.silver.estudos_paises"
+    ns["travar_exclusao"] = lambda *a, **k: 3  # a trava previu 3 linhas a apagar
+
+    def com(m1, m2):
+        respostas = iter([m1, m2])
+        ns["executar_merge"] = lambda *a, **k: next(respostas)
+        return ns["carregar"](tabela, paises, "origem_paises", ["nct_id", "pais"], ns["COLUNAS_PAISES"])
+
+    zero = {"num_affected_rows": 0, "num_updated_rows": 0, "num_inserted_rows": 0, "num_deleted_rows": 0}
+    ok = {"num_affected_rows": 5, "num_updated_rows": 1, "num_inserted_rows": 1, "num_deleted_rows": 3}
+    assert com(ok, zero) == (ok, zero)
+    for m1, m2, trecho in [
+        (dict(ok, num_deleted_rows=2), zero, "trava previu 3"),
+        (ok, dict(zero, num_affected_rows=1), "segundo MERGE alterou 1"),
+    ]:
+        try:
+            com(m1, m2)
+        except ValueError as e:
+            assert trecho in str(e), str(e)
+        else:
+            raise AssertionError(f"não falhou: {trecho}")
+
+
+def t_coluna_condicao_nas_tabelas():
+    ns, _ = montar(dados_normais(), ["NCT00000001", "NCT00000002"])
+    estudos = ns["estudos_da_bronze"](spark.table("bronze_vw"))
+    p = ns["montar_paises"](ns["paises_brutos"](estudos))
+    i = ns["montar_intervencoes"](ns["intervencoes_brutas"](estudos))
+    for df in (p, i):
+        assert {r["condicao"] for r in df.collect()} == {"type 2 diabetes"}
+        assert df.columns[:2] == ["nct_id", "condicao"]
 
 
 def t_perfil_roda():
@@ -258,7 +352,12 @@ for nome, fn in [
     ("regras: F2 e F3 contam, F1 e F4 zerados", t_regras_ok),
     ("regra F1: órfão falha antes de gravar", t_orfao_falha),
     ("regra F4 detecta chave duplicada", t_f4_detecta_duplicata),
-    ("MERGE: cláusulas e sintaxe aceita pelo parser", t_merge_sql),
+    ("MERGE: cláusulas (inclusive apagar) e sintaxe aceita pelo parser", t_merge_sql),
+    ("MERGE escapa aspas da condição", t_merge_escapa_aspas_da_condicao),
+    ("trava: conta só a condição e respeita o limite de 5%", t_trava_conta_so_a_condicao_e_respeita_limite),
+    ("trava: origem vazia falha e tabela vazia passa", t_trava_origem_vazia_e_tabela_vazia),
+    ("carregar confere apagadas previstas e idempotência", t_carregar_confere_apagadas_e_idempotencia),
+    ("tabelas filhas têm a coluna condicao", t_coluna_condicao_nas_tabelas),
     ("perfil e regras rodam de ponta a ponta até o gate", t_perfil_roda),
     ("Bronze sem locais e intervenções gera tabelas vazias", t_campos_ausentes),
     ("sem segredos e regras declaradas", t_estatico),
