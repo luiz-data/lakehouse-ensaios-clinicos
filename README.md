@@ -82,6 +82,7 @@ flowchart LR
 | Gold | Uma tabela por pergunta, soma conferida com a Silver | [ADR-006](docs/adr/ADR-006-gold.md) |
 | Job e bundle | 6 tarefas com `depends_on`, serverless, `max_concurrent_runs: 1` | [ADR-008](docs/adr/ADR-008-job-e-bundle.md) |
 | Carga incremental | Filtro por data de atualização, estado lido das pastas da landing | [ADR-009](docs/adr/ADR-009-carga-incremental.md) |
+| Limitações e roteiro para produção | Não alterar código na entrega; registrar as 10 lacunas, o plano e a política de retenção | [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md) |
 
 ## Qualidade de dados
 
@@ -297,7 +298,7 @@ SELECT * FROM ensaios_clinicos.gold.estudos_por_ano_tipo ORDER BY 1;
 
 > **Esperado:** estudos por ano e tipo, com soma de 3.759 (na fatia deste projeto).
 
-**Parâmetros do Job.** Padrão: `condicao = type 2 diabetes`, `ano_inicial = 2020`, `ano_final = 2025`, `modo = incremental` (ou `completa`). Para mudar, use **Run now with different parameters** ou, no deploy, `--var`. Mudar a condição cria outra pasta na landing e outra tabela Bronze.
+**Parâmetros do Job.** Padrão: `condicao = type 2 diabetes`, `ano_inicial = 2020`, `ano_final = 2025`, `modo = incremental` (ou `completa`). Para mudar, use **Run now with different parameters** ou, no deploy, `--var`. Mudar a condição cria outra pasta na landing e outra tabela Bronze, mas a `silver.estudos` tem só o `nct_id` como chave: **hoje o projeto carrega uma condição**, e carregar uma segunda exigiria mudar a chave (veja [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md)).
 
 <details>
 <summary><b>Erros comuns da Parte 3</b></summary>
@@ -326,14 +327,27 @@ Para rodar os **testes locais** (sem conta nem internet), veja [`tests/LEIA-ME.m
 | Gold | 10 de 10 tabelas; soma de `qtd_estudos` igual ao total da Silver (3.759) nas 8 primeiras, e conferência própria nas Q9 e Q10 |
 | Job | Duas execuções verdes, 6 de 6 tarefas, serverless (5m 2s e 4m 1s) |
 
-## Limitações e próximos passos
+## Limitações e roteiro para produção
 
-- **A Silver relê a Bronze inteira** a cada execução. Isso é barato com milhares de estudos, e é o que torna seguro o `DELETE` das tabelas filhas. Se a Silver passar a ler só o que é novo, essa cláusula precisa ser desligada. Veja [ADR-005](docs/adr/ADR-005-silver.md) e [ADR-007](docs/adr/ADR-007-silver-paises-intervencoes.md).
-- **A versão é só uma data.** Duas alterações do mesmo estudo no mesmo dia da API contam como uma. Evolução possível: comparar também um hash das colunas.
-- **Estudos removidos do registro não são detectados** pelo modo incremental; seria preciso comparar a lista completa de identificadores.
+O projeto é idempotente, conferido camada por camada e roda por um Job do bundle. Não é um sistema de produção. O que falta, em ordem de gravidade (detalhes, riscos e correções na [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md)):
+
+| # | Lacuna | Correção planejada |
+| --- | --- | --- |
+| 1 | Mudança de campo na API passa em silêncio (campo ausente vira nulo) | Conferir os campos esperados antes do `MERGE` |
+| 2 | Versão só por data: dois updates no mesmo dia contam como um | Hash do conteúdo na Silver |
+| 3 | Sem alerta nem agendamento | Notificação de falha e agendamento no bundle |
+| 4 | Métricas só impressas nos notebooks | Tabela de execuções no schema `ops` |
+| 5 | A Silver relê a Bronze inteira, e o `DELETE` das filhas depende disso | Leitura incremental, com outra estratégia para remoções |
+| 6 | Estudos removidos da API não são detectados | Reconciliação periódica com a lista completa de identificadores |
+| 7 | Regras de falha sem quarentena | Tabela de rejeitados |
+| 8 | Só o alvo `dev`; testes locais não rodam sozinhos | GitHub Actions e alvo `prod` |
+| 9 | Lógica repetida entre notebooks | Biblioteca compartilhada |
+| 10 | Sem política de retenção da landing | Política descrita na ADR-010 |
+
+Outros pontos conhecidos:
+- **Chave `nct_id`:** o projeto carrega **uma condição**. A `silver.estudos` não tem a condição na chave, então carregar uma segunda condição pode sobrescrever estudos da primeira.
 - **No mesmo dia UTC**, anos já extraídos aparecem como `PULADO`; as mudanças do resto do dia entram na próxima execução, graças à margem de 1 dia.
 - **A carga a partir do vazio pelo Job** não foi executada de ponta a ponta: foi validada camada por camada e, depois, o Job rodou duas vezes sobre o ambiente carregado. A criação do catálogo, dos schemas e dos volumes a partir do zero é feita pelo `00_setup`.
-- **Sem agendamento nem integração contínua:** o projeto é de portfólio e a execução é manual.
 - **Free Edition:** uso não comercial, sem SLA e com cota diária de computação serverless. Este projeto não representa produção.
 
 ## Estrutura do repositório
@@ -343,7 +357,7 @@ README.md
 databricks.yml        Job e deploy (bundle), alvo dev
 notebooks/            00_setup, 01_extracao_landing, 02_bronze_estudos,
                       03_silver_estudos, 03_silver_estudos_paises_intervencoes, 04_gold
-docs/adr/             9 decisões de arquitetura
+docs/adr/             10 decisões de arquitetura
 tests/                testes locais com Spark local e API simulada
 ```
 
