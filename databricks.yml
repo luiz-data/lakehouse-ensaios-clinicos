@@ -1,0 +1,93 @@
+# Bundle do projeto: descreve o Job que roda o pipeline inteiro (landing -> bronze -> silver -> gold).
+# Quem clonar o repositório e rodar `databricks bundle deploy` cria o mesmo Job no próprio workspace.
+# Nada aqui é segredo: o endereço do workspace e a autenticação ficam no perfil da CLI, fora do repositório.
+bundle:
+  name: lakehouse_ensaios_clinicos
+
+# Valores padrão dos parâmetros. Podem ser trocados no deploy (--var) ou ao executar o Job.
+variables:
+  condicao:
+    description: Condição pesquisada na API (query.cond)
+    default: type 2 diabetes
+  ano_inicial:
+    description: Primeiro ano da fatia (StudyFirstPostDate)
+    default: "2020"
+  ano_final:
+    description: Último ano da fatia (StudyFirstPostDate)
+    default: "2025"
+  modo_extracao:
+    description: incremental (só estudos alterados desde a última extração) ou completa
+    default: incremental
+
+targets:
+  dev:
+    mode: development
+    default: true
+
+resources:
+  jobs:
+    pipeline_ensaios_clinicos:
+      name: pipeline-ensaios-clinicos
+      description: Extrai o ClinicalTrials.gov para a landing e processa Bronze, Silver e Gold
+      max_concurrent_runs: 1        # duas execuções ao mesmo tempo gravariam nas mesmas tabelas
+      timeout_seconds: 7200
+
+      # Parâmetros do Job: um lugar só para mudar a condição e os anos
+      parameters:
+        - name: condicao
+          default: ${var.condicao}
+        - name: ano_inicial
+          default: ${var.ano_inicial}
+        - name: ano_final
+          default: ${var.ano_final}
+        - name: modo
+          default: ${var.modo_extracao}
+
+      # Sem configuração de computação: no Free Edition as tarefas rodam em serverless.
+      tasks:
+        - task_key: setup
+          notebook_task:
+            notebook_path: ./notebooks/00_setup.ipynb
+
+        - task_key: extracao_landing
+          depends_on:
+            - task_key: setup
+          notebook_task:
+            notebook_path: ./notebooks/01_extracao_landing.ipynb
+            base_parameters:
+              condicao: "{{job.parameters.condicao}}"
+              ano_inicial: "{{job.parameters.ano_inicial}}"
+              ano_final: "{{job.parameters.ano_final}}"
+              modo: "{{job.parameters.modo}}"
+
+        - task_key: bronze_estudos
+          depends_on:
+            - task_key: extracao_landing
+          notebook_task:
+            notebook_path: ./notebooks/02_bronze_estudos.ipynb
+            base_parameters:
+              condicao: "{{job.parameters.condicao}}"
+
+        - task_key: silver_estudos
+          depends_on:
+            - task_key: bronze_estudos
+          notebook_task:
+            notebook_path: ./notebooks/03_silver_estudos.ipynb
+            base_parameters:
+              condicao: "{{job.parameters.condicao}}"
+
+        # Depende da silver_estudos: a regra F1 confere os países e intervenções contra ela
+        - task_key: silver_paises_intervencoes
+          depends_on:
+            - task_key: silver_estudos
+          notebook_task:
+            notebook_path: ./notebooks/03_silver_estudos_paises_intervencoes.ipynb
+            base_parameters:
+              condicao: "{{job.parameters.condicao}}"
+
+        - task_key: gold
+          depends_on:
+            - task_key: silver_estudos
+            - task_key: silver_paises_intervencoes
+          notebook_task:
+            notebook_path: ./notebooks/04_gold.ipynb
