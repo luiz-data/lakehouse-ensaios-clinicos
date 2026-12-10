@@ -14,7 +14,7 @@ A Bronze guarda o JSON da API como veio, com uma linha por página e os estudos 
 | Chave | `nct_id`. Limitação: se outras condições forem carregadas, um estudo que apareça em duas condições ficaria com uma só linha (a `condicao` da versão mais nova). Hoje há uma condição, então a chave basta |
 | Versão | `data_atualizacao` (DATE, vem de `lastUpdatePostDate`). O MERGE só atualiza quando `s.data_atualizacao > t.data_atualizacao` |
 | Desempate na deduplicação | versão mais nova; depois `_bronze_ingested_at` mais recente; depois `_source_file` |
-| Escopo | só o que a Silver precisa para as perguntas: identificação, status, desenho, patrocinador, datas e flags de qualidade. `resultsSection`, `documentSection` e `annotationSection` ficam fora (volumosas, não respondem as perguntas). Contagens de linhas: preencher com o resumo da execução (Bronze → Silver) |
+| Escopo | só o que a Silver precisa para as perguntas: identificação, status, desenho, patrocinador, datas e flags de qualidade. `resultsSection`, `documentSection` e `annotationSection` ficam fora (volumosas, não respondem as perguntas). Contagens: carga inicial com 3758 linhas na Bronze → 3758 estudos na Silver (2992 INTERVENTIONAL e 766 OBSERVATIONAL, sem filtro). Após a carga incremental: 3776 registros na Bronze (3759 estudos + 17 versões antigas) → 3759 estudos na Silver (2993 INTERVENTIONAL e 766 OBSERVATIONAL) |
 | Datas parciais (`AAAA-MM`) | viram o dia 1 do mês e a coluna `*_parcial` fica `true`. Qualquer outra forma vira nulo |
 | Fase | `fases` (array) é mantida; `fase` é um valor único combinado (ex.: `PHASE2/PHASE3`), nulo se vazio. Assim as somas da Gold batem com a Silver |
 | Tabela com Change Data Feed | ligado, para auditar o que o MERGE alterou |

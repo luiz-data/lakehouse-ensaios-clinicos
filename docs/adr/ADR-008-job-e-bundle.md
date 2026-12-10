@@ -16,10 +16,10 @@ Até aqui cada notebook foi executado à mão, em ordem. Isso prova que cada cam
 | Computação | Serverless, sem configuração | É a única opção do Free Edition |
 | Execuções simultâneas | `max_concurrent_runs: 1` | Duas execuções ao mesmo tempo gravariam nas mesmas tabelas |
 | Bundle | `databricks.yml` na raiz, alvo `dev`. Sem endereço de workspace nem credencial no arquivo | O endereço e o login ficam no perfil da CLI, fora do Git |
-| Prova de "do zero" | Depois da primeira execução verde, apagar as tabelas e a landing e rodar o Job inteiro de novo | Mostra que o Job não depende do estado que ficou das execuções manuais |
+| Prova de execução | Duas execuções verdes do Job sobre o ambiente já carregado: a primeira em modo incremental e a segunda logo depois, para mostrar `MERGE` em 0. A carga a partir do vazio foi validada camada por camada e **não** foi repetida pelo Job | Apagar tabelas e landing para refazer tudo tem custo e risco (perder dados se a API falhar no meio) e não é exigido. Quem clona o projeto parte de um workspace vazio, e o `00_setup` cria o que falta. Decisão registrada como limitação no README |
 
 ## Limitações
 - O Free Edition permite no máximo 5 tarefas simultâneas por conta. O Job é sequencial, então não chega perto.
 - Sem agendamento: o projeto é de portfólio e a execução é manual.
 - Sem tentativas automáticas no Job (`max_retries`): a extração já tem o seu próprio retry com backoff, e uma falha de qualidade não melhora ao repetir.
-- O uso de notebooks `.ipynb` em tarefas do bundle foi validado só na execução real no Databricks.
+- Notebooks `.ipynb` como tarefas do bundle funcionaram na execução real no Databricks (duas execuções verdes em 09/12/2026).
