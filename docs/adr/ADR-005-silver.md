@@ -36,7 +36,7 @@ Cada regra mostra a contagem de linhas violadoras no notebook. Nada é gravado s
 **Por que só marcar R3 e R4:** o dado existe e é útil, mas o valor é suspeito. A Gold decide se filtra.
 
 ## Idempotência
-O MERGE roda duas vezes no mesmo notebook. A segunda execução deve alterar 0 linhas (prova da idempotência). Se a métrica `num_affected_rows` não vier, o notebook lê o `DESCRIBE HISTORY`.
+O Job roda **um** `MERGE` por execução. A prova de que repetir a mesma carga altera 0 linhas fica fora do Job, em `tests/test_idempotencia_merge.py` ([ADR-011](ADR-011-idempotencia-provada-por-teste.md)). Na entrega original o `MERGE` rodava duas vezes no notebook; essa verificação foi movida para o teste. Se a métrica `num_affected_rows` não vier, o notebook lê o `DESCRIBE HISTORY`.
 
 ## Limitações conhecidas
 - A versão é só uma data. Se a API alterar um estudo duas vezes no mesmo dia, a segunda alteração não entra. Evolução possível: comparar também um hash das colunas.

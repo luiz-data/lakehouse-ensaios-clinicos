@@ -281,32 +281,31 @@ def t_trava_origem_vazia_e_tabela_vazia():
     assert ns["travar_exclusao"]("ensaios_clinicos.silver.estudos_paises", vazia, ["nct_id", "pais"]) == 0
 
 
-def t_carregar_confere_apagadas_e_idempotencia():
+def t_carregar_confere_apagadas():
+    """O Job roda um MERGE por tabela e confere que apagou exatamente o que a trava previu.
+    A idempotência (reexecutar não altera nada) é provada em test_idempotencia_merge.py."""
     ns = _ns_trava()
     _destino()
     estudos = ns["estudos_da_bronze"](spark.table("bronze_vw"))
     paises = ns["montar_paises"](ns["paises_brutos"](estudos))
     tabela = "ensaios_clinicos.silver.estudos_paises"
     ns["travar_exclusao"] = lambda *a, **k: 3  # a trava previu 3 linhas a apagar
+    chamadas = []
 
-    def com(m1, m2):
-        respostas = iter([m1, m2])
-        ns["executar_merge"] = lambda *a, **k: next(respostas)
+    def com(m):
+        chamadas.clear()
+        ns["executar_merge"] = lambda *a, **k: chamadas.append(1) or m
         return ns["carregar"](tabela, paises, "origem_paises", ["nct_id", "pais"], ns["COLUNAS_PAISES"])
 
-    zero = {"num_affected_rows": 0, "num_updated_rows": 0, "num_inserted_rows": 0, "num_deleted_rows": 0}
     ok = {"num_affected_rows": 5, "num_updated_rows": 1, "num_inserted_rows": 1, "num_deleted_rows": 3}
-    assert com(ok, zero) == (ok, zero)
-    for m1, m2, trecho in [
-        (dict(ok, num_deleted_rows=2), zero, "trava previu 3"),
-        (ok, dict(zero, num_affected_rows=1), "segundo MERGE alterou 1"),
-    ]:
-        try:
-            com(m1, m2)
-        except ValueError as e:
-            assert trecho in str(e), str(e)
-        else:
-            raise AssertionError(f"não falhou: {trecho}")
+    assert com(ok) == ok
+    assert len(chamadas) == 1, "o Job deve rodar um único MERGE por tabela"
+    try:
+        com(dict(ok, num_deleted_rows=2))
+    except ValueError as e:
+        assert "trava previu 3" in str(e), str(e)
+    else:
+        raise AssertionError("não falhou: apagou 2 e a trava previu 3")
 
 
 def t_coluna_condicao_nas_tabelas():
@@ -356,7 +355,7 @@ for nome, fn in [
     ("MERGE escapa aspas da condição", t_merge_escapa_aspas_da_condicao),
     ("trava: conta só a condição e respeita o limite de 5%", t_trava_conta_so_a_condicao_e_respeita_limite),
     ("trava: origem vazia falha e tabela vazia passa", t_trava_origem_vazia_e_tabela_vazia),
-    ("carregar confere apagadas previstas e idempotência", t_carregar_confere_apagadas_e_idempotencia),
+    ("carregar roda um MERGE e confere as apagadas previstas", t_carregar_confere_apagadas),
     ("tabelas filhas têm a coluna condicao", t_coluna_condicao_nas_tabelas),
     ("perfil e regras rodam de ponta a ponta até o gate", t_perfil_roda),
     ("Bronze sem locais e intervenções gera tabelas vazias", t_campos_ausentes),

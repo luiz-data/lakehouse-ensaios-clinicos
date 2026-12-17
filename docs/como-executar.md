@@ -241,7 +241,7 @@ databricks bundle run pipeline_ensaios_clinicos -t dev -p free
 
 **3.2. Executar uma segunda vez** (opcional, mas é o que prova a idempotência). Repita o 3.1.
 
-> **Esperado:** nada novo na API e `MERGE` alterando 0 linhas.
+> **Esperado:** nada novo na API e o resumo da Silver com `MERGE (afetadas/atualizadas/inseridas): 0 / 0 / 0`, porque não há versão mais nova. (A prova formal de idempotência roda como teste: veja a [ADR-011](adr/ADR-011-idempotencia-provada-por-teste.md).)
 
 **3.3. Ler os resumos.** No Job, abra uma tarefa e depois a saída do notebook. Cada camada mostra o seu resumo e as conferências.
 

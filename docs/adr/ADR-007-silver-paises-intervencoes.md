@@ -16,7 +16,7 @@ As perguntas Q9 (países) e Q10 (intervenções) precisam de dados que estão em
 | Nome da intervenção | Mantém o nome original (sem espaços sobrando) e `intervencao_nome_normalizado` em minúsculas. A Gold agrupa pelo normalizado e conta estudos distintos, porque "Placebo" e "placebo" no mesmo estudo ocupam duas linhas |
 | Tipo vazio | Vira `NAO_INFORMADO`, porque a chave não pode ter nulo (nulo nunca é igual a nulo no `MERGE`) |
 | Versão | Herdada do estudo (`data_atualizacao`). O `MERGE` só atualiza se ela for maior. Contrato explícito, `COMMENT` e Change Data Feed, como na `silver.estudos` |
-| Idempotência | O `MERGE` roda duas vezes por tabela, e o segundo tem que alterar 0 linhas |
+| Idempotência | O Job roda um `MERGE` por tabela e confere que apagou o que a trava previu. A prova de que repetir a carga altera 0 linhas está em `tests/test_idempotencia_merge.py` ([ADR-011](ADR-011-idempotencia-provada-por-teste.md)) |
 | Remoções | O `MERGE` inclui `WHEN NOT MATCHED BY SOURCE AND t.condicao = '<condição>' THEN DELETE`: o país ou a intervenção que a API retirou de um estudo é apagado. A tabela passa a espelhar a versão mais recente de cada estudo |
 | Coluna `condicao` | Entra nas duas tabelas (contrato novo, segunda coluna). Delimita o que o `MERGE` pode apagar: uma carga de outra condição nunca apaga as linhas desta |
 | Trava de exclusão | Antes do `MERGE`, o notebook conta quantas linhas da condição seriam apagadas. Acima de **5%** da condição, ele falha **sem gravar**, porque uma Bronze incompleta parece uma remoção em massa. Depois do `MERGE` 1, as linhas apagadas têm que ser iguais às previstas pela trava |

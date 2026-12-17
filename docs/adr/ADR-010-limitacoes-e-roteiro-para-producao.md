@@ -19,7 +19,7 @@ Não alterar código nesta etapa. Registrar as lacunas, o risco de cada uma e a 
 | 5 | **A Silver lê a Bronze inteira**, e o `DELETE` das filhas só é seguro por isso | Acoplamento escondido: otimizar a leitura quebra a regra sem aviso | Leitura incremental da Bronze (CDF ou `_ingested_at`), desligando o `DELETE` e usando outra estratégia para remoções |
 | 6 | **Estudos removidos da API não são detectados** pelo modo incremental | A Silver acumula estudos que já não existem na fonte | Reconciliação periódica: lista completa de identificadores da API contra a Silver, com coluna `removido_da_fonte` |
 | 7 | **Regras de falha sem quarentena.** Um registro ruim derruba o Job | Um erro pontual bloqueia todo o pipeline | Tabela de rejeitados e continuação do Job para as regras R1, R2, R5 e F1 |
-| 8 | **Só existe o alvo `dev`; os testes locais não rodam sozinhos** | Nada impede subir uma mudança que quebra | GitHub Actions rodando os 5 testes locais a cada push; depois, alvo `prod` |
+| 8 | **Só existe o alvo `dev`; os testes locais não rodam sozinhos** | Nada impede subir uma mudança que quebra | GitHub Actions rodando os testes locais a cada push (**feito**, [ADR-011](ADR-011-idempotencia-provada-por-teste.md)); falta o alvo `prod` |
 | 9 | **Lógica repetida entre notebooks** | Corrigir um erro exige lembrar de todos os lugares | Biblioteca compartilhada (pacote Python) usada pelos notebooks |
 | 10 | **Sem política de retenção** da landing | Custo de armazenamento a longo prazo | Veja a seção abaixo |
 

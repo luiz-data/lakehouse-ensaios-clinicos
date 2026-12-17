@@ -81,6 +81,7 @@ Tarefas do Job, na ordem de dependência: `setup` → `extracao_landing` → `br
 | Job e bundle | 6 tarefas com `depends_on`, serverless, `max_concurrent_runs: 1` | [ADR-008](docs/adr/ADR-008-job-e-bundle.md) |
 | Carga incremental | Filtro por data de atualização, estado lido das pastas da landing | [ADR-009](docs/adr/ADR-009-carga-incremental.md) |
 | Limitações e produção | 10 lacunas conhecidas, plano e política de retenção | [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md) |
+| Idempotência | Um `MERGE` no Job; a prova roda como teste com Delta local, no GitHub Actions | [ADR-011](docs/adr/ADR-011-idempotencia-provada-por-teste.md) |
 
 ## Mapa de evidências
 
@@ -91,7 +92,7 @@ Onde ver cada requisito da entrega:
 | Catálogo, schemas e volumes | [`00_setup`](notebooks/00_setup.ipynb), [ADR-002](docs/adr/ADR-002-estrutura-do-catalogo.md) | Criados pelo notebook, de forma idempotente |
 | Extração conferida com a API | [`01_extracao_landing`](notebooks/01_extracao_landing.ipynb), [evidências](docs/evidencias.md) | Cada ano confere com o `totalCount`; nada é gravado se divergir |
 | Bronze parametrizada | [`02_bronze_estudos`](notebooks/02_bronze_estudos.ipynb), [ADR-004](docs/adr/ADR-004-bronze-autoloader.md) | Landing = Bronze (3.776 registros) |
-| Silver: contrato, MERGE e idempotência | [`03_silver_estudos`](notebooks/03_silver_estudos.ipynb), [evidências](docs/evidencias.md) | 3.759 estudos; segundo `MERGE` em 0 linhas |
+| Silver: contrato, MERGE e idempotência | [`03_silver_estudos`](notebooks/03_silver_estudos.ipynb), [teste de idempotência](tests/test_idempotencia_merge.py), [ADR-011](docs/adr/ADR-011-idempotencia-provada-por-teste.md) | 3.759 estudos; um `MERGE` por execução; repetir a carga altera 0 linhas (provado por teste, a cada push) |
 | Qualidade de dados | [Regras e contagens](docs/qualidade-de-dados.md) | 9 regras, 0 violações na fatia real |
 | Gold | [`04_gold`](notebooks/04_gold.ipynb), [ADR-006](docs/adr/ADR-006-gold.md) | 10 tabelas, soma igual à da Silver |
 | Job no bundle | [`databricks.yml`](databricks.yml), [ADR-008](docs/adr/ADR-008-job-e-bundle.md) | 3 execuções verdes (Run now e CLI) |
@@ -122,8 +123,9 @@ README.md
 databricks.yml        Job e deploy (bundle), alvo dev
 notebooks/            00_setup, 01_extracao_landing, 02_bronze_estudos,
                       03_silver_estudos, 03_silver_estudos_paises_intervencoes, 04_gold
-docs/                 como-executar, qualidade-de-dados, evidencias e adr/ (10 decisões)
-tests/                testes locais com Spark local e API simulada
+docs/                 como-executar, qualidade-de-dados, evidencias e adr/ (11 decisões)
+tests/                testes locais (Spark, API simulada e Delta local)
+.github/workflows/    testes automáticos a cada push (GitHub Actions)
 ```
 
 ## Fonte dos dados
