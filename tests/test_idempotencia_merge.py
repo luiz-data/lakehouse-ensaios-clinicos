@@ -66,6 +66,7 @@ def criar_spark():
         .config("spark.sql.warehouse.dir", pasta)
         .config("spark.ui.enabled", "false").config("spark.sql.shuffle.partitions", "2")
         .config("spark.driver.bindAddress", "127.0.0.1")
+        .config("spark.driver.host", "127.0.0.1")  # sem isto o Spark usa o nome da máquina e, no GitHub, a conexão é recusada
     )
     try:
         spark = configure_spark_with_delta_pip(builder).getOrCreate()
