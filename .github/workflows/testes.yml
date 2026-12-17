@@ -1,0 +1,40 @@
+# Roda os testes locais a cada push e a cada pull request.
+# Não usa Databricks nem segredos: tudo roda com Spark local, uma API simulada e Delta local.
+name: testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # No GitHub o teste de idempotência do MERGE nunca pode ser pulado: se o Delta não carregar, o teste falha.
+      EXIGIR_DELTA: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependências
+        run: pip install "pyspark==4.0.0" "delta-spark==4.0.0" nbformat requests
+
+      - name: Rodar os testes
+        run: |
+          for t in tests/test_*.py; do
+            echo "=== $t"
+            python "$t" || exit 1
+          done
