@@ -17,6 +17,8 @@ jobs:
     env:
       # No GitHub o teste de idempotência do MERGE nunca pode ser pulado: se o Delta não carregar, o teste falha.
       EXIGIR_DELTA: "1"
+      # O Spark local deve falar com ele mesmo por 127.0.0.1, não pelo nome de rede da máquina.
+      SPARK_LOCAL_IP: "127.0.0.1"
     steps:
       - uses: actions/checkout@v4
 
