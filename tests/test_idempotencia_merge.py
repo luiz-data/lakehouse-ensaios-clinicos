@@ -237,6 +237,11 @@ def versoes(spark, tabela):
     return spark.sql(f"DESCRIBE HISTORY {tabela}").count()
 
 
+def linhas_da_silver(spark):
+    """Linhas inteiras da silver.estudos, comparáveis (repr, porque há colunas de lista)."""
+    return {repr(tuple(r)) for r in spark.table("silver_estudos_t").collect()}
+
+
 def conjunto(spark, tabela, colunas):
     return {tuple(r[c] for c in colunas) for r in spark.table(tabela).collect()}
 
@@ -352,7 +357,7 @@ def principal():
 
     def f_checkpoint_apagado_reprocessa_tudo_sem_alterar():
         e, f = estado["e"], estado["f"]
-        silver_antes = {tuple(r) for r in spark.table("silver_estudos_t").collect()}
+        silver_antes = linhas_da_silver(spark)
         antes = (paises(), intervencoes())
         shutil.rmtree(f"{TMP}/checkpoint_estudos")
         shutil.rmtree(f"{TMP}/checkpoint_filhas")
@@ -362,20 +367,20 @@ def principal():
         tudo_sem_mudanca(m)
         passada(CS_F, f)
         tudo_sem_mudanca(metricas(spark, f, "silver_paises_t"), metricas(spark, f, "silver_intervencoes_t"))
-        assert {tuple(r) for r in spark.table("silver_estudos_t").collect()} == silver_antes
+        assert linhas_da_silver(spark) == silver_antes
         assert (paises(), intervencoes()) == antes
 
     def g_regra_de_falhar_derruba_a_carga():
         e = estado["e"]
         acrescentar_na_bronze(spark, PAGINA_G)
-        silver_antes = {tuple(r) for r in spark.table("silver_estudos_t").collect()}
+        silver_antes = linhas_da_silver(spark)
         try:
             passada(CS_E, e)
         except Exception as erro:  # noqa: BLE001
             assert "R1" in str(erro) or "Qualidade" in str(erro), str(erro)[:500]
         else:
             raise AssertionError("a carga devia falhar com o identificador inválido")
-        assert {tuple(r) for r in spark.table("silver_estudos_t").collect()} == silver_antes, "a Silver não pode mudar"
+        assert linhas_da_silver(spark) == silver_antes, "a Silver não pode mudar"
         assert metricas(spark, e)["regra_R1"] == 1, "a violação tem que ficar no log mesmo com o lote falho"
 
     for nome, fn in [
