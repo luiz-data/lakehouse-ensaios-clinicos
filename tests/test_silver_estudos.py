@@ -38,8 +38,8 @@ def celulas():
 
 
 CS = celulas()
-# 0 params, 1 contrato, 2 funcoes, 3 ler, 4 perfil, 5 dedup, 6 regras, 7 merge, 8 conferir, 9 resumo
-assert len(CS) == 10, len(CS)
+# 0 params, 1 contrato, 2 funcoes (inclui processar_lote), 3 streaming, 4 perfil, 5 conferir, 6 resumo
+assert len(CS) == 7, len(CS)
 for c in CS:
     ast.parse(c)
 
@@ -134,7 +134,8 @@ def silenciar(fn, *a, **k):
 def t_contrato(spark):
     fake = FakeSpark()
     ns = montar_ns(spark=spark, fake=fake)
-    ddl = fake.sqls[-1]
+    ddl = [q for q in fake.sqls if "CREATE TABLE" in q][0]
+    assert f"DESCRIBE TABLE {ns['LOG']}" in fake.sqls, "o contrato deve conferir a tabela de log"
     corpo = ddl.split("(\n", 1)[1].split("\n)\nUSING", 1)[0]
     nomes = [ln.split()[0] for ln in corpo.splitlines() if ln.strip()]
     assert nomes == ns["COLUNAS"], (nomes, ns["COLUNAS"])
@@ -159,14 +160,11 @@ def t_contrato_divergente(spark):
 
 def t_merge_sintaxe(spark):
     ns = montar_ns(spark=spark)
-    trecho = CS[7].split("def executar_merge")[0]
-    ns["atual"] = types.SimpleNamespace(
-        select=lambda *a: types.SimpleNamespace(createOrReplaceTempView=lambda n: None))
-    exec(compile(trecho, "merge", "exec"), ns)
     sql = ns["MERGE_SQL"]
     assert "ON t.nct_id = s.nct_id" in sql
     assert "WHEN MATCHED AND s.data_atualizacao > t.data_atualizacao THEN UPDATE SET *" in sql
     assert "WHEN NOT MATCHED THEN INSERT *" in sql
+    assert "NOT MATCHED BY SOURCE" not in sql, "a Silver de estudos não apaga nada"
     spark._jsparkSession.sessionState().sqlParser().parsePlan(sql)
 
 
@@ -244,12 +242,101 @@ def t_regras_falham(spark):
 
 def t_perfil_roda(spark):
     ns = montar_ns(spark=spark)
-    planas = ns["achatar"](dados_normais(spark))
+    silver = ns["deduplicar"](ns["achatar"](dados_normais(spark)))
     saida = io.StringIO()
     with contextlib.redirect_stdout(saida):
-        ns["perfil"](planas)
+        ns["perfil"](silver)
     texto = saida.getvalue()
-    assert "Estudos distintos" in texto and "parciais" in texto and "ilegiveis" in texto
+    assert "Estudos na Silver: 8" in texto and "parciais" in texto and "nulas" in texto, texto[:300]
+
+
+class Gancho:
+    """Troca as dependências de processar_lote por registros, para testar o fluxo sem Delta."""
+
+    def __init__(self, ns, merge=None):
+        self.registros, self.merges = [], []
+        ns["registrar"] = lambda sp, lote, metricas: self.registros.append((lote, dict(metricas)))
+        ns["executar_merge"] = lambda sp: self.merges.append(1) or (merge or {
+            "num_affected_rows": 8, "num_updated_rows": 0, "num_inserted_rows": 8})
+        ns["conferir_lote"] = lambda sp, atual: None
+
+
+def t_lote_ok(spark):
+    ns = montar_ns(spark=spark)
+    g = Gancho(ns)
+    ns["processar_lote"](dados_normais(spark), 7)
+    assert len(g.merges) == 1, "um MERGE por lote"
+    m1, m2 = g.registros[0][1], g.registros[1][1]
+    assert g.registros[0][0] == 7 and m1["paginas"] == 2 and m1["linhas_lidas"] == 10 and m1["estudos_no_lote"] == 8, m1
+    assert m1["regra_R3"] == 1 and m1["regra_R4"] == 1 and m1["regra_R1"] == 0, m1
+    assert m2 == {"merge_afetadas": 8, "merge_atualizadas": 0, "merge_inseridas": 8}, m2
+    view = spark.table("origem_estudos")
+    assert view.columns == ns["COLUNAS"] and view.count() == 8
+
+
+def t_lote_vazio(spark):
+    ns = montar_ns(spark=spark)
+    g = Gancho(ns)
+    ns["processar_lote"](dados_normais(spark).limit(0), 1)
+    assert g.merges == [] and g.registros == [(1, {"paginas": 0})], (g.merges, g.registros)
+
+
+def t_lote_viola_regra_registra_e_nao_faz_merge(spark):
+    ns = montar_ns(spark=spark)
+    g = Gancho(ns)
+    p = {"file": "f3", "ingested": "2026-12-09 09:00:00", "studies": [est("BAD1"), est("NCT00000012")]}
+    try:
+        ns["processar_lote"](bronze_df(spark, [p]), 2)
+    except ValueError as e:
+        assert "R1=1" in str(e) and "Nada foi gravado" in str(e), str(e)
+    else:
+        raise AssertionError("não falhou")
+    assert g.merges == [], "R1 deve falhar antes do MERGE"
+    assert g.registros and g.registros[0][1]["regra_R1"] == 1, "a violação deve ficar no log mesmo com o lote falho"
+
+
+class MapaSpark:
+    def __init__(self, real, mapa):
+        self.real, self.mapa = real, mapa
+
+    def table(self, n):
+        return self.real.table(self.mapa[n])
+
+
+def t_estaticos_do_streaming():
+    fonte = CS[3]
+    for trecho in ["spark.readStream.table(BRONZE)", ".foreachBatch(processar_lote)",
+                   '.option("checkpointLocation", CHECKPOINT)', ".trigger(availableNow=True)", "awaitTermination()"]:
+        assert trecho in fonte, trecho
+    assert ".cache()" not in "\n".join(CS), "cache não é suportado na computação serverless"
+    assert "spark.table(BRONZE)" not in "\n".join(CS), "a Silver não pode reler a Bronze inteira"
+
+
+def t_resumo_le_do_log(spark):
+    ns = montar_ns(spark=spark)
+    linhas = [("e1", "SILVER", 0, "paginas", 3), ("e1", "SILVER", 0, "linhas_lidas", 10), ("e1", "SILVER", 0, "estudos_no_lote", 8),
+              ("e1", "SILVER", 0, "regra_R1", 0), ("e1", "SILVER", 0, "regra_R3", 1),
+              ("e1", "SILVER", 0, "merge_afetadas", 8), ("e1", "SILVER", 0, "merge_atualizadas", 2),
+              ("e1", "SILVER", 0, "merge_inseridas", 6), ("outra", "SILVER", 0, "linhas_lidas", 99)]
+    spark.createDataFrame([(e, ns["SILVER"], l, m, v) for e, _, l, m, v in linhas],
+                          "execucao string, tabela string, lote long, metrica string, valor long"
+                          ).createOrReplaceTempView("log_vw")
+    ns["spark"] = MapaSpark(spark, {ns["LOG"]: "log_vw"})
+    ns["EXECUCAO"] = "e1"
+    ns["silver"] = ns["deduplicar"](ns["achatar"](dados_normais(spark)))
+    ns["n_silver"] = ns["n_distintos"] = 8
+    saida = io.StringIO()
+    with contextlib.redirect_stdout(saida):
+        exec(compile(CS[6], "resumo", "exec"), ns)
+    t = saida.getvalue()
+    assert "Lotes processados:                " in t and "Linhas lidas (estudo x extração): 10" in t, t
+    assert "MERGE (afetadas/atualizadas/inseridas): 8 / 2 / 6" in t, t
+    assert "R3: 1 violam | destino: MARCAR" in t and "linhas_lidas" not in t and "99" not in t, "só a execução atual"
+    ns["EXECUCAO"] = "nenhuma"
+    saida = io.StringIO()
+    with contextlib.redirect_stdout(saida):
+        exec(compile(CS[6], "resumo", "exec"), ns)
+    assert "Nada novo na Bronze" in saida.getvalue()
 
 
 def t_sem_segredos_e_regras_declaradas():
@@ -274,7 +361,12 @@ for nome, fn in [
     ("transformações: fase, datas parciais/ilegíveis, flags R3 e R4", lambda: t_transformacoes(spark)),
     ("regras: contagens e R3/R4 só marcam", lambda: t_regras_ok(spark)),
     ("regras: R1, R2 e R5 falham o Job antes do MERGE", lambda: t_regras_falham(spark)),
-    ("perfil roda e mostra nulas, parciais e ilegíveis", lambda: t_perfil_roda(spark)),
+    ("perfil da Silver roda e mostra nulas e parciais", lambda: t_perfil_roda(spark)),
+    ("lote: um MERGE, métricas no log e origem na ordem do contrato", lambda: t_lote_ok(spark)),
+    ("lote vazio não faz MERGE", lambda: t_lote_vazio(spark)),
+    ("lote com R1 registra a violação no log e falha antes do MERGE", lambda: t_lote_viola_regra_registra_e_nao_faz_merge(spark)),
+    ("streaming availableNow com checkpoint e sem reler a Bronze", t_estaticos_do_streaming),
+    ("resumo lê só a execução atual do log", lambda: t_resumo_le_do_log(spark)),
     ("regras declaradas e sem segredos", t_sem_segredos_e_regras_declaradas),
 ]:
     caso(nome, fn)

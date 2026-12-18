@@ -241,11 +241,13 @@ databricks bundle run pipeline_ensaios_clinicos -t dev -p free
 
 **3.2. Executar uma segunda vez** (opcional, mas é o que prova a idempotência). Repita o 3.1.
 
-> **Esperado:** nada novo na API e o resumo da Silver com `MERGE (afetadas/atualizadas/inseridas): 0 / 0 / 0`, porque não há versão mais nova. (A prova formal de idempotência roda como teste: veja a [ADR-011](adr/ADR-011-idempotencia-provada-por-teste.md).)
+> **Esperado:** nada novo na API e, nos resumos das duas Silvers, `Lotes processados: 0` e a frase `Nada novo na Bronze desde a última carga`, porque a Silver lê só o que a Bronze recebeu de novo. (A prova formal de idempotência roda como teste: veja as [ADR-011](adr/ADR-011-idempotencia-provada-por-teste.md) e [ADR-012](adr/ADR-012-carga-incremental-da-silver.md).)
+>
+> **Na primeira execução** (ou depois de apagar um checkpoint), a Silver lê a Bronze inteira uma vez e mostra `Lotes processados: 1` ou mais. Sobre um ambiente já carregado, o `MERGE` mostra `0 / 0 / 0`.
 
 **3.3. Ler os resumos.** No Job, abra uma tarefa e depois a saída do notebook. Cada camada mostra o seu resumo e as conferências.
 
-> **Esperado:** `Confere: True` na Bronze e na Silver, e `Tabelas publicadas: 10 de 10` na Gold.
+> **Esperado:** `Confere: True` na Bronze, `Unicidade (linhas = nct_id): True` na Silver e `Tabelas publicadas: 10 de 10` na Gold.
 
 **3.4. Consultar uma tabela Gold.** No **SQL Editor** do Databricks:
 
@@ -265,6 +267,9 @@ SELECT * FROM ensaios_clinicos.gold.estudos_por_ano_tipo ORDER BY 1;
 | Tarefa vermelha | Regra de qualidade que falha de propósito, ou erro de rede | Ler a saída da tarefa; as tarefas seguintes não rodam |
 | Extração com `PULADO` | O ano já foi extraído hoje (UTC) | É esperado; as mudanças do resto do dia entram na próxima execução |
 | Extração com `SEM_ALTERACAO` | A API não tem estudos novos desde a última extração | É esperado; nada é gravado |
+| Silver falha com `Qualidade: regras que falham o Job violadas` | Um lote tem registro que viola R1, R2, R5, F1 ou F5 | Ler a regra e a contagem na saída (e no log `ops.silver_lotes`). O lote é repetido a cada execução até o dado ser resolvido |
+| Silver falha com `tabela de log ... não existe` | O `00_setup` ainda não criou `ops.silver_lotes` | Rodar o Job inteiro (o setup é a primeira tarefa) ou o notebook `00_setup` |
+| Silver falha com erro de leitura da Bronze por atualização ou exclusão | Alguém alterou linhas da Bronze (ela tem que ser só de acréscimo) | Apagar o checkpoint da Silver (`bronze/checkpoints/silver_*`) e rodar de novo ([ADR-012](adr/ADR-012-carga-incremental-da-silver.md)) |
 
 </details>
 

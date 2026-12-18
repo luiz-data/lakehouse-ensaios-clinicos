@@ -52,7 +52,7 @@ class FakeSpark:
         class Res:
             def collect(self_inner):
                 if q.startswith("SHOW SCHEMAS"):
-                    return [Row(databaseName=n) for n in ["default", "landing", "bronze", "silver", "gold"]]
+                    return [Row(databaseName=n) for n in ["default", "landing", "bronze", "silver", "gold", "ops"]]
                 if q.startswith("SHOW VOLUMES"):
                     esquema = q.split(".")[-1]
                     todos = {"landing": ["landing"], "bronze": ["checkpoints"]}.get(esquema, [])
@@ -84,8 +84,17 @@ def t_setup_ok():
         "CREATE VOLUME IF NOT EXISTS ensaios_clinicos.landing.landing",
         "CREATE VOLUME IF NOT EXISTS ensaios_clinicos.bronze.checkpoints",
         "COMMENT ON VOLUME ensaios_clinicos.bronze.checkpoints IS",
+        "CREATE SCHEMA IF NOT EXISTS ensaios_clinicos.ops",
+        "CREATE TABLE IF NOT EXISTS ensaios_clinicos.ops.silver_lotes",
+        "DESCRIBE TABLE ensaios_clinicos.ops.silver_lotes",
     ]:
         assert esperado in sqls, esperado
+    ddl = [q for q in sp.sqls if "CREATE TABLE IF NOT EXISTS" in q][0]
+    corpo = ddl.split("(\n", 1)[1].split("\n)\nUSING", 1)[0]
+    colunas = [ln.split()[0] for ln in corpo.splitlines() if ln.strip()]
+    assert colunas == ["registrado_em", "execucao", "notebook", "condicao", "lote", "tabela", "metrica", "valor"], colunas
+    for ln in corpo.splitlines():
+        assert "COMMENT '" in ln, ln
     assert ls == ["/Volumes/ensaios_clinicos/landing/landing", "/Volumes/ensaios_clinicos/bronze/checkpoints"], ls
 
 

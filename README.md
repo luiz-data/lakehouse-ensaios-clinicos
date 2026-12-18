@@ -37,15 +37,15 @@ flowchart TB
     subgraph UC["Catálogo ensaios_clinicos (Unity Catalog)"]
         LAND["<b>Landing</b><br/>JSON bruto em volume<br/>pastas imutáveis"]
         BRZ["<b>Bronze</b><br/>estudos_type_2_diabetes"]
-        SLV["<b>Silver</b><br/>estudos<br/>MERGE por nct_id<br/>regras R1 a R5"]
-        SLVF["<b>Silver filhas</b><br/>estudos_paises<br/>estudos_intervencoes<br/>MERGE com trava de 5%<br/>regras F1 a F4"]
+        SLV["<b>Silver</b><br/>estudos<br/>lê só o que é novo<br/>MERGE por nct_id<br/>regras R1 a R5"]
+        SLVF["<b>Silver filhas</b><br/>estudos_paises<br/>estudos_intervencoes<br/>troca por estudo<br/>trava de 5%, regras F1 a F5"]
         GLD["<b>Gold</b><br/>10 tabelas<br/>soma conferida com a Silver"]
     end
 
     API -->|"extração por ano<br/>conferida com totalCount"| LAND
     LAND -->|"Auto Loader"| BRZ
-    BRZ --> SLV
-    BRZ --> SLVF
+    BRZ -->|"só o que é novo<br/>(checkpoint)"| SLV
+    BRZ -->|"só o que é novo<br/>(checkpoint)"| SLVF
     SLV --> GLD
     SLVF --> GLD
     JOB -. "orquestra as 6 tarefas" .-> UC
@@ -77,11 +77,12 @@ Tarefas do Job, na ordem de dependência: `setup` → `extracao_landing` → `br
 | Landing | Pastas imutáveis por extração, conferência com `totalCount` | [ADR-003](docs/adr/ADR-003-estrategia-da-landing.md) |
 | Bronze | Auto Loader com `availableNow` e checkpoint em volume | [ADR-004](docs/adr/ADR-004-bronze-autoloader.md) |
 | Gold | Uma tabela por pergunta, soma conferida com a Silver | [ADR-006](docs/adr/ADR-006-gold.md) |
-| Tabelas filhas | Países e intervenções, com `DELETE` limitado à condição e trava de 5% | [ADR-007](docs/adr/ADR-007-silver-paises-intervencoes.md) |
+| Tabelas filhas | Países e intervenções, com troca por estudo em um único `MERGE` e trava de 5% | [ADR-007](docs/adr/ADR-007-silver-paises-intervencoes.md) |
 | Job e bundle | 6 tarefas com `depends_on`, serverless, `max_concurrent_runs: 1` | [ADR-008](docs/adr/ADR-008-job-e-bundle.md) |
 | Carga incremental | Filtro por data de atualização, estado lido das pastas da landing | [ADR-009](docs/adr/ADR-009-carga-incremental.md) |
 | Limitações e produção | 10 lacunas conhecidas, plano e política de retenção | [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md) |
-| Idempotência | Um `MERGE` no Job; a prova roda como teste com Delta local, no GitHub Actions | [ADR-011](docs/adr/ADR-011-idempotencia-provada-por-teste.md) |
+| Idempotência | Um `MERGE` por lote; a prova roda como teste com Delta local, no GitHub Actions | [ADR-011](docs/adr/ADR-011-idempotencia-provada-por-teste.md) |
+| Carga incremental da Silver | Streaming `availableNow` com checkpoint, métricas por lote em `ops.silver_lotes` | [ADR-012](docs/adr/ADR-012-carga-incremental-da-silver.md) |
 
 ## Mapa de evidências
 
@@ -92,8 +93,8 @@ Onde ver cada requisito da entrega:
 | Catálogo, schemas e volumes | [`00_setup`](notebooks/00_setup.ipynb), [ADR-002](docs/adr/ADR-002-estrutura-do-catalogo.md) | Criados pelo notebook, de forma idempotente |
 | Extração conferida com a API | [`01_extracao_landing`](notebooks/01_extracao_landing.ipynb), [evidências](docs/evidencias.md) | Cada ano confere com o `totalCount`; nada é gravado se divergir |
 | Bronze parametrizada | [`02_bronze_estudos`](notebooks/02_bronze_estudos.ipynb), [ADR-004](docs/adr/ADR-004-bronze-autoloader.md) | Landing = Bronze (3.776 registros) |
-| Silver: contrato, MERGE e idempotência | [`03_silver_estudos`](notebooks/03_silver_estudos.ipynb), [teste de idempotência](tests/test_idempotencia_merge.py), [ADR-011](docs/adr/ADR-011-idempotencia-provada-por-teste.md) | 3.759 estudos; um `MERGE` por execução; repetir a carga altera 0 linhas (provado por teste, a cada push) |
-| Qualidade de dados | [Regras e contagens](docs/qualidade-de-dados.md) | 9 regras, 0 violações na fatia real |
+| Silver: contrato, carga incremental e idempotência | [`03_silver_estudos`](notebooks/03_silver_estudos.ipynb), [teste de idempotência](tests/test_idempotencia_merge.py), [ADR-011](docs/adr/ADR-011-idempotencia-provada-por-teste.md), [ADR-012](docs/adr/ADR-012-carga-incremental-da-silver.md) | 3.759 estudos; lê só o que a Bronze recebeu de novo; um `MERGE` por lote; repetir a carga altera 0 linhas (provado por teste, a cada push) |
+| Qualidade de dados | [Regras e contagens](docs/qualidade-de-dados.md) | 10 regras, 0 violações na fatia real |
 | Gold | [`04_gold`](notebooks/04_gold.ipynb), [ADR-006](docs/adr/ADR-006-gold.md) | 10 tabelas, soma igual à da Silver |
 | Job no bundle | [`databricks.yml`](databricks.yml), [ADR-008](docs/adr/ADR-008-job-e-bundle.md) | 3 execuções verdes (Run now e CLI) |
 | Segredos | [Verificação de segredos](docs/evidencias.md#verificação-de-segredos) | Nenhum em 14 commits |
@@ -114,7 +115,7 @@ databricks bundle run pipeline_ensaios_clinicos -t dev -p free
 
 ## Limitações
 
-Não é um sistema de produção. O que falta, em ordem de gravidade, está na [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md). Os pontos principais: a Silver relê a Bronze inteira a cada execução, a versão é só uma data, o projeto carrega uma condição só (a chave `nct_id` não suporta duas) e não há alerta nem agendamento. A carga **a partir do vazio** pelo Job não foi repetida: foi validada camada por camada, e o Job rodou três vezes sobre o ambiente já carregado ([ADR-008](docs/adr/ADR-008-job-e-bundle.md)).
+Não é um sistema de produção. O que falta, em ordem de gravidade, está na [ADR-010](docs/adr/ADR-010-limitacoes-e-roteiro-para-producao.md). Os pontos principais: a versão é só uma data, um registro ruim trava a carga (não há quarentena), o projeto carrega uma condição só (a chave `nct_id` não suporta duas) e não há alerta nem agendamento. A carga **a partir do vazio** pelo Job não foi repetida: foi validada camada por camada, e o Job rodou três vezes sobre o ambiente já carregado ([ADR-008](docs/adr/ADR-008-job-e-bundle.md)).
 
 ## Estrutura do repositório
 

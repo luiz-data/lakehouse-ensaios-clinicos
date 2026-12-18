@@ -1,12 +1,16 @@
-"""Prova de idempotência do MERGE da Silver, com Delta de verdade (ADR-011).
+"""Prova da carga incremental e da idempotência da Silver, com Delta de verdade (ADR-011 e ADR-012).
 
-O Job roda um MERGE por tabela. Aqui os próprios notebooks da Silver são executados célula a célula
-sobre tabelas Delta locais, e a mesma carga é repetida: a repetição tem que alterar 0 linhas.
+Os próprios notebooks da Silver são executados célula a célula sobre tabelas Delta locais, e o streaming
+`availableNow` com checkpoint roda de verdade: lê só o que a Bronze recebeu desde a execução anterior.
 
-Cenários:
-  A. primeira carga, e repetição da mesma carga
-  B. chega uma versão mais nova de um estudo (muda o patrocinador, um país e uma intervenção), e repetição
-  C. a mesma versão é extraída de novo (como na margem de 1 dia da extração incremental)
+Cenários (cada um depende do estado do anterior):
+  A. primeira carga; repetir sem dado novo não escreve nada
+  B. chega uma versão mais nova de um estudo (outro patrocinador, um país e uma intervenção saem, um país entra)
+  C. a mesma versão é extraída de novo (como na margem de 1 dia da extração incremental): 0 alterações
+  D. uma versão antiga chega atrasada: é ignorada
+  E. o estudo perde todos os países e intervenções: as linhas dele são apagadas
+  F. o checkpoint é apagado e tudo é reprocessado: 0 alterações (a idempotência é a rede de segurança)
+  G. um lote viola uma regra de FALHAR: a carga falha, a Silver não muda e a violação fica no log
 
 Precisa de Java 17+ e do pacote delta-spark. O Spark baixa os jars do Delta do Maven na primeira vez.
 Sem delta-spark ou sem rede para o Maven, o teste é PULADO (saída 0), exceto se EXIGIR_DELTA=1
@@ -16,19 +20,21 @@ Sem delta-spark ou sem rede para o Maven, o teste é PULADO (saída 0), exceto s
     python tests/test_idempotencia_merge.py
 """
 import contextlib
-import copy
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import types
+import uuid
 from pathlib import Path
 
 import nbformat
 
 NOTEBOOKS = Path(__file__).resolve().parent.parent / "notebooks"
 EXIGIR_DELTA = os.environ.get("EXIGIR_DELTA") == "1"
+TMP = tempfile.mkdtemp(prefix="idempotencia_")
 
 
 def celulas(nome):
@@ -36,11 +42,12 @@ def celulas(nome):
     return [c.source for c in nb.cells if c.cell_type == "code"]
 
 
+CS_SETUP = celulas("00_setup.ipynb")
 CS_E = celulas("03_silver_estudos.ipynb")
-# 0 params, 1 contrato, 2 funcoes, 3 ler, 4 perfil, 5 dedup, 6 regras, 7 merge, 8 conferir, 9 resumo
+# 0 params, 1 contrato, 2 funcoes, 3 streaming, 4 perfil, 5 conferir, 6 resumo
 CS_F = celulas("03_silver_estudos_paises_intervencoes.ipynb")
-# 0 params, 1 contrato, 2 funcoes, 3 ler, 4 perfil, 5 regras, 6 merge paises, 7 merge interv., 8 conferir, 9 resumo
-assert len(CS_E) == 10 and len(CS_F) == 10, (len(CS_E), len(CS_F))
+# 0 params, 1 contrato, 2 funcoes, 3 streaming, 4 perfil, 5 conferir, 6 resumo
+assert len(CS_E) == 7 and len(CS_F) == 7, (len(CS_E), len(CS_F))
 
 
 def sem_delta(motivo):
@@ -58,7 +65,7 @@ def criar_spark():
         from pyspark.sql import SparkSession
     except ImportError as e:
         sem_delta(f"pacote ausente ({e})")
-    pasta = tempfile.mkdtemp(prefix="warehouse_idempotencia_")
+    pasta = os.path.join(TMP, "warehouse")
     builder = (
         SparkSession.builder.master("local[2]").appName("idempotencia_merge")
         .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
@@ -70,7 +77,7 @@ def criar_spark():
     )
     try:
         spark = configure_spark_with_delta_pip(builder).getOrCreate()
-        spark.range(1).write.format("delta").save(os.path.join(pasta, "sonda"))  # força baixar e carregar os jars
+        spark.range(1).write.format("delta").save(os.path.join(TMP, "sonda"))  # força baixar e carregar os jars
     except Exception as e:  # noqa: BLE001
         sem_delta(repr(e)[:300])
     spark.sparkContext.setLogLevel("ERROR")
@@ -99,17 +106,6 @@ def est(nct, atualizacao="2023-05-01", sponsor="Acme", paises=("Brasil",), inter
     }
 
 
-def criar_bronze(spark, paginas, nome="bronze_t"):
-    from pyspark.sql import functions as F
-    linhas = [json.dumps({
-        "condicao": "type 2 diabetes", "ano": 2022, "extraido_em": "2026-12-07",
-        "_ingested_at": p["ingested"], "_source_file": p["file"],
-        "totalCount": len(p["studies"]), "studies": p["studies"],
-    }) for p in paginas]
-    df = spark.read.json(spark.sparkContext.parallelize(linhas))
-    df.withColumn("_ingested_at", F.col("_ingested_at").cast("timestamp")).createOrReplaceTempView(nome)
-
-
 PAGINA_1 = {"file": "f1", "ingested": "2026-12-07 10:00:00", "studies": [
     est("NCT00000001", paises=("Brasil", "Chile"), intervencoes=(("Drug A", "DRUG"), ("Placebo", "DRUG"))),
     est("NCT00000002", paises=("Brasil",), intervencoes=(("Drug B", "DRUG"),)),
@@ -124,6 +120,37 @@ PAGINA_B = {"file": "f2", "ingested": "2026-12-08 10:00:00", "studies": [
 PAGINA_C = {"file": "f3", "ingested": "2026-12-09 10:00:00", "studies": [
     est("NCT00000002", paises=("Brasil",), intervencoes=(("Drug B", "DRUG"),)),
 ]}
+# D: uma versão ANTIGA do estudo 1 chega atrasada (a Bronze guarda tudo na ordem de chegada)
+PAGINA_D = {"file": "f4", "ingested": "2026-12-10 10:00:00", "studies": [
+    est("NCT00000001", atualizacao="2023-02-01", sponsor="Antigo", paises=("Peru",), intervencoes=(("Velho", "DRUG"),)),
+]}
+# E: o estudo 3 volta mais novo e sem nenhum país nem intervenção
+PAGINA_E = {"file": "f5", "ingested": "2026-12-11 10:00:00", "studies": [
+    est("NCT00000003", atualizacao="2023-10-01", paises=(), intervencoes=()),
+]}
+# G: um estudo com identificador inválido (R1 falha a carga)
+PAGINA_G = {"file": "f6", "ingested": "2026-12-12 10:00:00", "studies": [est("BAD1")]}
+
+
+def acrescentar_na_bronze(spark, pagina):
+    """Acrescenta uma página na Bronze (tabela Delta de verdade, só de acréscimo, como a do Auto Loader)."""
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import StringType, StructField, StructType
+    linha = json.dumps({
+        "condicao": "type 2 diabetes", "ano": 2022, "extraido_em": "2026-12-07",
+        "_ingested_at": pagina["ingested"], "_source_file": pagina["file"],
+        "totalCount": len(pagina["studies"]), "studies": pagina["studies"],
+    })
+    rdd = spark.sparkContext.parallelize([linha])
+    if spark.catalog.tableExists("bronze_t"):  # schema da Bronze: evita inferir array vazio como string
+        atual = spark.table("bronze_t").schema
+        schema = StructType([StructField(f.name, StringType() if f.name == "_ingested_at" else f.dataType)
+                             for f in atual.fields])
+        df = spark.read.schema(schema).json(rdd)
+    else:
+        df = spark.read.json(rdd)
+    (df.withColumn("_ingested_at", F.col("_ingested_at").cast("timestamp"))
+       .write.format("delta").mode("append").option("mergeSchema", "true").saveAsTable("bronze_t"))
 
 
 # ------------------------------------------------------------------ execução dos notebooks
@@ -139,7 +166,7 @@ def novo_ns(spark):
 
 
 def adaptar(codigo, trocas):
-    """Troca os nomes do Unity Catalog por nomes de um nível (o Spark local não tem catálogos).
+    """Troca os nomes do Unity Catalog e do volume por nomes locais (o Spark local não tem catálogos nem volumes).
     Falha se o notebook mudar e o trecho não existir mais, para o teste não passar sem testar."""
     for antigo, novo in trocas.items():
         assert antigo in codigo, f"trecho não encontrado no notebook: {antigo}"
@@ -152,18 +179,26 @@ def rodar(cs, indices, ns):
         silenciar(exec, compile(cs[i], f"celula_{i}", "exec"), ns)
 
 
+def criar_log(spark):
+    """Cria a tabela de log com o DDL do próprio 00_setup."""
+    ns = {}
+    codigo = adaptar(CS_SETUP[0], {'LOG_SILVER = f"{CATALOGO}.ops.silver_lotes"': 'LOG_SILVER = "ops_log_t"'})
+    exec(compile(codigo, "setup_celula_0", "exec"), ns)
+    spark.sql(ns["DDL_LOG_SILVER"])
+
+
 def montar_estudos(spark):
     ns = novo_ns(spark)
     cs = list(CS_E)
-    cs[0] = adaptar(cs[0], {'BRONZE = f"{CATALOGO}.bronze.estudos_{SLUG}"': 'BRONZE = "bronze_t"',
-                            'SILVER = f"{CATALOGO}.silver.estudos"': 'SILVER = "silver_estudos_t"'})
+    cs[0] = adaptar(cs[0], {
+        'BRONZE = f"{CATALOGO}.bronze.estudos_{SLUG}"': 'BRONZE = "bronze_t"',
+        'SILVER = f"{CATALOGO}.silver.estudos"': 'SILVER = "silver_estudos_t"',
+        'LOG = f"{CATALOGO}.ops.silver_lotes"': 'LOG = "ops_log_t"',
+        'CHECKPOINT = f"/Volumes/{CATALOGO}/bronze/checkpoints/silver_estudos_{SLUG}"':
+            f'CHECKPOINT = "{TMP}/checkpoint_estudos"',
+    })
     rodar(cs, [0, 1, 2], ns)
     return ns
-
-
-def passada_estudos(ns):
-    rodar(CS_E, range(3, 10), ns)
-    return ns["merge"]
 
 
 def montar_filhas(spark):
@@ -174,20 +209,32 @@ def montar_filhas(spark):
         'SILVER_ESTUDOS = f"{CATALOGO}.silver.estudos"': 'SILVER_ESTUDOS = "silver_estudos_t"',
         'PAISES = f"{CATALOGO}.silver.estudos_paises"': 'PAISES = "silver_paises_t"',
         'INTERVENCOES = f"{CATALOGO}.silver.estudos_intervencoes"': 'INTERVENCOES = "silver_intervencoes_t"',
+        'LOG = f"{CATALOGO}.ops.silver_lotes"': 'LOG = "ops_log_t"',
+        'CHECKPOINT = f"/Volumes/{CATALOGO}/bronze/checkpoints/silver_filhas_{SLUG}"':
+            f'CHECKPOINT = "{TMP}/checkpoint_filhas"',
         "LIMITE_APAGAR = 0.05": "LIMITE_APAGAR = 0.5",  # a trava de 5% é testada em test_silver_paises_intervencoes.py
     })
     rodar(cs, [0, 1, 2], ns)
     return ns
 
 
-def passada_filhas(ns):
-    rodar(CS_F, range(3, 10), ns)
-    return ns["merge_p"], ns["merge_i"]
+def passada(cs, ns):
+    """Uma execução do notebook: nova execução no log e streaming (lê só o que é novo desde a última)."""
+    ns["EXECUCAO"] = str(uuid.uuid4())
+    rodar(cs, [3], ns)
 
 
-# ------------------------------------------------------------------ verificações
-def zero(m, onde):
-    assert m["num_affected_rows"] == 0, f"{onde}: a repetição alterou {m} (esperado: 0 linhas)"
+def metricas(spark, ns, tabela=None):
+    """Soma das métricas que os lotes desta execução gravaram no log."""
+    from pyspark.sql import functions as F
+    log = spark.table("ops_log_t").filter(F.col("execucao") == ns["EXECUCAO"])
+    if tabela:
+        log = log.filter(F.col("tabela") == tabela)
+    return {r["metrica"]: int(r["total"]) for r in log.groupBy("metrica").agg(F.sum("valor").alias("total")).collect()}
+
+
+def versoes(spark, tabela):
+    return spark.sql(f"DESCRIBE HISTORY {tabela}").count()
 
 
 def conjunto(spark, tabela, colunas):
@@ -196,7 +243,9 @@ def conjunto(spark, tabela, colunas):
 
 def principal():
     spark = criar_spark()
+    criar_log(spark)
     falhas = []
+    estado = {}
 
     def caso(nome, fn):
         try:
@@ -207,58 +256,143 @@ def principal():
             print("FALHOU", nome, "->", e)
         except Exception as e:  # noqa: BLE001
             falhas.append(nome)
-            print("ERRO  ", nome, "->", repr(e)[:500])
+            print("ERRO  ", nome, "->", repr(e)[:600])
 
-    estudos, filhas = montar_estudos(spark), None
+    def paises():
+        return conjunto(spark, "silver_paises_t", ["nct_id", "pais"])
+
+    def intervencoes():
+        return conjunto(spark, "silver_intervencoes_t", ["nct_id", "intervencao_nome"])
+
+    def tudo_sem_mudanca(*ms):
+        for m in ms:
+            assert m.get("merge_afetadas", 0) == 0, m
 
     def a_primeira_carga_e_repeticao():
-        nonlocal filhas
-        criar_bronze(spark, [copy.deepcopy(PAGINA_1)])
-        m = passada_estudos(estudos)
-        assert m["num_inserted_rows"] == 3 and m["num_updated_rows"] == 0, m
-        zero(passada_estudos(estudos), "silver.estudos")
-        filhas = montar_filhas(spark)
-        mp, mi = passada_filhas(filhas)
-        assert mp["num_inserted_rows"] == 4 and mi["num_inserted_rows"] == 4, (mp, mi)
-        mp, mi = passada_filhas(filhas)
-        zero(mp, "silver.estudos_paises")
-        zero(mi, "silver.estudos_intervencoes")
+        acrescentar_na_bronze(spark, PAGINA_1)
+        e = estado["e"] = montar_estudos(spark)
+        passada(CS_E, e)
+        m = metricas(spark, e)
+        assert m["estudos_no_lote"] == 3 and m["merge_inseridas"] == 3 and m["merge_atualizadas"] == 0, m
+        assert m["regra_R1"] == 0 and m["regra_R2"] == 0 and m["regra_R5"] == 0, m
+        rodar(CS_E, [4, 5, 6], e)  # perfil, conferências e resumo funcionam em tabelas Delta de verdade
+        antes = versoes(spark, "silver_estudos_t")
+        passada(CS_E, e)  # nada novo na Bronze
+        assert metricas(spark, e).get("linhas_lidas", 0) == 0, "não pode ler nada"
+        assert versoes(spark, "silver_estudos_t") == antes, "repetir sem dado novo não pode gravar versão nova"
 
-    def b_versao_mais_nova_e_repeticao():
-        criar_bronze(spark, [copy.deepcopy(PAGINA_1), copy.deepcopy(PAGINA_B)])
-        m = passada_estudos(estudos)
-        assert m["num_updated_rows"] == 1 and m["num_inserted_rows"] == 0, m
+        f = estado["f"] = montar_filhas(spark)
+        passada(CS_F, f)
+        mp, mi = metricas(spark, f, "silver_paises_t"), metricas(spark, f, "silver_intervencoes_t")
+        assert mp["merge_inseridas"] == 4 and mp["merge_apagadas"] == 0, mp
+        assert mi["merge_inseridas"] == 4 and mi["merge_apagadas"] == 0, mi
+        rodar(CS_F, [4, 5, 6], f)
+        antes_p, antes_i = versoes(spark, "silver_paises_t"), versoes(spark, "silver_intervencoes_t")
+        passada(CS_F, f)
+        assert versoes(spark, "silver_paises_t") == antes_p and versoes(spark, "silver_intervencoes_t") == antes_i
+
+    def b_versao_mais_nova():
+        e, f = estado["e"], estado["f"]
+        acrescentar_na_bronze(spark, PAGINA_B)
+        passada(CS_E, e)
+        m = metricas(spark, e)
+        assert m["merge_atualizadas"] == 1 and m["merge_inseridas"] == 0, m
+        assert m["linhas_lidas"] == 1, "só a página nova pode ser lida"
         assert spark.table("silver_estudos_t").filter("nct_id = 'NCT00000001'").collect()[0][
             "patrocinador_nome"] == "Nova"
-        zero(passada_estudos(estudos), "silver.estudos")
-        passada_filhas(filhas)
-        assert conjunto(spark, "silver_paises_t", ["nct_id", "pais"]) == {
-            ("NCT00000001", "Brasil"), ("NCT00000001", "Argentina"), ("NCT00000002", "Brasil"),
-            ("NCT00000003", "Peru")}, "o Chile devia ter saído e a Argentina entrado"
-        assert conjunto(spark, "silver_intervencoes_t", ["nct_id", "intervencao_nome"]) == {
-            ("NCT00000001", "Drug A"), ("NCT00000002", "Drug B"), ("NCT00000003", "Dieta")
-        }, "o Placebo devia ter saído"
-        mp, mi = passada_filhas(filhas)
-        zero(mp, "silver.estudos_paises")
-        zero(mi, "silver.estudos_intervencoes")
+        passada(CS_F, f)
+        mp, mi = metricas(spark, f, "silver_paises_t"), metricas(spark, f, "silver_intervencoes_t")
+        assert mp["merge_apagadas"] == 1 and mp["merge_inseridas"] == 1, mp
+        assert mi["merge_apagadas"] == 1 and mi["merge_inseridas"] == 0, mi
+        assert paises() == {("NCT00000001", "Brasil"), ("NCT00000001", "Argentina"), ("NCT00000002", "Brasil"),
+                            ("NCT00000003", "Peru")}, "o Chile devia ter saído e a Argentina entrado"
+        assert intervencoes() == {("NCT00000001", "Drug A"), ("NCT00000002", "Drug B"), ("NCT00000003", "Dieta")
+                                  }, "o Placebo devia ter saído"
+        antes = versoes(spark, "silver_paises_t")
+        passada(CS_F, f)
+        assert versoes(spark, "silver_paises_t") == antes, "repetir não pode gravar nada"
 
     def c_mesma_versao_extraida_de_novo():
-        criar_bronze(spark, [copy.deepcopy(PAGINA_1), copy.deepcopy(PAGINA_B), copy.deepcopy(PAGINA_C)])
-        zero(passada_estudos(estudos), "silver.estudos")
-        mp, mi = passada_filhas(filhas)
-        zero(mp, "silver.estudos_paises")
-        zero(mi, "silver.estudos_intervencoes")
+        e, f = estado["e"], estado["f"]
+        acrescentar_na_bronze(spark, PAGINA_C)
+        passada(CS_E, e)
+        m = metricas(spark, e)
+        assert m["linhas_lidas"] == 1, m
+        tudo_sem_mudanca(m)
+        antes = (paises(), intervencoes())
+        passada(CS_F, f)
+        tudo_sem_mudanca(metricas(spark, f, "silver_paises_t"), metricas(spark, f, "silver_intervencoes_t"))
+        assert (paises(), intervencoes()) == antes
+
+    def d_versao_antiga_atrasada():
+        e, f = estado["e"], estado["f"]
+        acrescentar_na_bronze(spark, PAGINA_D)
+        passada(CS_E, e)
+        tudo_sem_mudanca(metricas(spark, e))
+        assert spark.table("silver_estudos_t").filter("nct_id = 'NCT00000001'").collect()[0][
+            "patrocinador_nome"] == "Nova", "a versão antiga não pode voltar"
+        antes = (paises(), intervencoes())
+        passada(CS_F, f)
+        m = metricas(spark, f, "silver_paises_t")
+        assert m["versoes_antigas_ignoradas"] == 1, m
+        tudo_sem_mudanca(m, metricas(spark, f, "silver_intervencoes_t"))
+        assert (paises(), intervencoes()) == antes, "o Peru e o Velho da versão antiga não podem entrar"
+
+    def e_estudo_perde_todos_os_filhos():
+        e, f = estado["e"], estado["f"]
+        acrescentar_na_bronze(spark, PAGINA_E)
+        passada(CS_E, e)
+        assert metricas(spark, e)["merge_atualizadas"] == 1
+        passada(CS_F, f)
+        assert paises() == {("NCT00000001", "Brasil"), ("NCT00000001", "Argentina"), ("NCT00000002", "Brasil")}
+        assert intervencoes() == {("NCT00000001", "Drug A"), ("NCT00000002", "Drug B")}
+        antes = versoes(spark, "silver_paises_t")
+        passada(CS_F, f)
+        assert versoes(spark, "silver_paises_t") == antes
+
+    def f_checkpoint_apagado_reprocessa_tudo_sem_alterar():
+        e, f = estado["e"], estado["f"]
+        silver_antes = {tuple(r) for r in spark.table("silver_estudos_t").collect()}
+        antes = (paises(), intervencoes())
+        shutil.rmtree(f"{TMP}/checkpoint_estudos")
+        shutil.rmtree(f"{TMP}/checkpoint_filhas")
+        passada(CS_E, e)
+        m = metricas(spark, e)
+        assert m["paginas"] == 5, f"devia reler as 5 páginas da Bronze: {m}"
+        tudo_sem_mudanca(m)
+        passada(CS_F, f)
+        tudo_sem_mudanca(metricas(spark, f, "silver_paises_t"), metricas(spark, f, "silver_intervencoes_t"))
+        assert {tuple(r) for r in spark.table("silver_estudos_t").collect()} == silver_antes
+        assert (paises(), intervencoes()) == antes
+
+    def g_regra_de_falhar_derruba_a_carga():
+        e = estado["e"]
+        acrescentar_na_bronze(spark, PAGINA_G)
+        silver_antes = {tuple(r) for r in spark.table("silver_estudos_t").collect()}
+        try:
+            passada(CS_E, e)
+        except Exception as erro:  # noqa: BLE001
+            assert "R1" in str(erro) or "Qualidade" in str(erro), str(erro)[:500]
+        else:
+            raise AssertionError("a carga devia falhar com o identificador inválido")
+        assert {tuple(r) for r in spark.table("silver_estudos_t").collect()} == silver_antes, "a Silver não pode mudar"
+        assert metricas(spark, e)["regra_R1"] == 1, "a violação tem que ficar no log mesmo com o lote falho"
 
     for nome, fn in [
-        ("A. primeira carga e repetição da mesma carga alteram 0 linhas", a_primeira_carga_e_repeticao),
-        ("B. versão mais nova atualiza e remove o que saiu; a repetição altera 0", b_versao_mais_nova_e_repeticao),
+        ("A. primeira carga; repetir sem dado novo não lê nem grava nada", a_primeira_carga_e_repeticao),
+        ("B. versão mais nova: lê só a página nova, troca os filhos e a repetição não grava", b_versao_mais_nova),
         ("C. a mesma versão extraída de novo altera 0 linhas", c_mesma_versao_extraida_de_novo),
+        ("D. versão antiga que chega atrasada é ignorada", d_versao_antiga_atrasada),
+        ("E. estudo sem países nem intervenções apaga as linhas dele", e_estudo_perde_todos_os_filhos),
+        ("F. checkpoint apagado: reprocessa tudo e altera 0 linhas", f_checkpoint_apagado_reprocessa_tudo_sem_alterar),
+        ("G. regra de FALHAR derruba a carga, a Silver não muda e o log guarda a violação", g_regra_de_falhar_derruba_a_carga),
     ]:
         caso(nome, fn)
         if falhas:
             break  # os cenários dependem do estado dos anteriores
 
     spark.stop()
+    shutil.rmtree(TMP, ignore_errors=True)
     print("\nFalhas:", falhas if falhas else "nenhuma")
     sys.exit(1 if falhas else 0)
 

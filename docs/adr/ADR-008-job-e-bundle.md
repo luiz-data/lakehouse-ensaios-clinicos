@@ -18,6 +18,9 @@ Até aqui cada notebook foi executado à mão, em ordem. Isso prova que cada cam
 | Bundle | `databricks.yml` na raiz, alvo `dev`. Sem endereço de workspace nem credencial no arquivo | O endereço e o login ficam no perfil da CLI, fora do Git |
 | Prova de execução | Três execuções verdes do Job sobre o ambiente já carregado, em modo incremental: duas pela tela (**Run now**) e a terceira pela CLI (`databricks bundle run`), para mostrar `MERGE` em 0. A carga a partir do vazio foi validada camada por camada e **não** foi repetida pelo Job | Apagar tabelas e landing para refazer tudo tem custo e risco (perder dados se a API falhar no meio) e não é exigido. Quem clona o projeto parte de um workspace vazio, e o `00_setup` cria o que falta. Decisão registrada como limitação no README e na ADR-010 |
 
+## Depois da etapa 1b
+O `00_setup` passa a criar também o schema `ops` e a tabela `ops.silver_lotes` ([ADR-012](ADR-012-carga-incremental-da-silver.md)). As duas Silvers criam um checkpoint na primeira execução depois da mudança, então essa execução lê a Bronze inteira uma vez (sem alterar dados). As seguintes mostram `Lotes processados: 0` quando a Bronze não recebeu nada.
+
 ## Limitações
 - O Free Edition permite no máximo 5 tarefas simultâneas por conta. O Job é sequencial, então não chega perto.
 - Sem agendamento: o projeto é de portfólio e a execução é manual.

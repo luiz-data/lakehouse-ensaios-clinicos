@@ -26,6 +26,6 @@ A extração baixava o ano inteiro a cada dia em que rodava, mesmo que quase nad
 
 ## Limitações
 - Um estudo apagado do registro não aparece como alteração; ele continua na landing e na Silver. Para detectar remoções seria preciso comparar a lista completa de identificadores, o que seria a extração completa.
-- A Silver ainda relê a Bronze inteira a cada execução (ADR-005). Ler só o que é novo na Bronze fica como próximo passo.
+- A Silver lê só o que é novo na Bronze, com streaming e checkpoint ([ADR-012](ADR-012-carga-incremental-da-silver.md)).
 - Se a extração falhar no meio de vários anos, os anos já extraídos ficam gravados, e a próxima execução segue de onde parou: o ano que falhou volta ao incremental pela última extração dele.
 - O modo `incremental` depende de a API manter o filtro `LastUpdatePostDate`.

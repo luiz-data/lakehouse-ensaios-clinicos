@@ -6,11 +6,11 @@ Testam a lógica dos notebooks fora do Databricks, com **Spark local** e uma **A
 | Arquivo | O que testa |
 | --- | --- |
 | `test_extracao_landing.py` | Paginação, conferência contra o `totalCount`, pastas imutáveis, retry só em 429 e 5xx, modo incremental, contador de chamadas |
-| `test_bronze_estudos.py` | Setup do catálogo e conferências da Bronze |
-| `test_silver_estudos.py` | Contrato, tipos, datas parciais, deduplicação por versão, regras R1 a R5 |
-| `test_silver_paises_intervencoes.py` | Países e intervenções, regras F1 a F4, sintaxe do `MERGE` |
+| `test_bronze_estudos.py` | Setup do catálogo (inclui o schema `ops` e a tabela de log) e conferências da Bronze |
+| `test_silver_estudos.py` | Contrato, tipos, datas parciais, deduplicação por versão, regras R1 a R5, o fluxo de um lote (um `MERGE`, métricas no log, lote vazio, regra que falha) e o resumo lido do log |
+| `test_silver_paises_intervencoes.py` | Países e intervenções, regras F1 a F5, comparação de versões com a `silver.estudos`, origem do `MERGE` (troca por estudo), trava de 5%, fluxo do lote e sintaxe do `MERGE` |
 | `test_gold.py` | As 10 tabelas, conferências de soma e de recontagem |
-| `test_idempotencia_merge.py` | Executa os notebooks da Silver sobre tabelas **Delta** locais e repete a carga: a repetição tem que alterar 0 linhas ([ADR-011](../docs/adr/ADR-011-idempotencia-provada-por-teste.md)) |
+| `test_idempotencia_merge.py` | Executa os notebooks da Silver sobre tabelas **Delta** locais, com o streaming `availableNow` e o checkpoint de verdade, em sete cenários (carga inicial, versão mais nova, mesma versão, versão antiga atrasada, estudo sem filhos, checkpoint apagado, regra que falha): repetir não altera nada ([ADR-011](../docs/adr/ADR-011-idempotencia-provada-por-teste.md) e [ADR-012](../docs/adr/ADR-012-carga-incremental-da-silver.md)) |
 
 ## O que **não** cobrem
 O `CREATE OR REPLACE TABLE` da Gold e as métricas de execução do `MERGE` **no Databricks** (como `num_affected_rows`) são provados pela execução do Job. Fora o teste de idempotência, os testes validam o `MERGE` só pela sintaxe, com o parser do Spark. Sem `delta-spark` ou sem acesso ao Maven, o teste de idempotência é **pulado** (saída 0); com `EXIGIR_DELTA=1`, o pulo vira falha.
